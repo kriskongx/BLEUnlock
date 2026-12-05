@@ -56,6 +56,16 @@ struct ProximityEvidence {
         return now - since >= delay
     }
 
+    func weakDuration(now: TimeInterval) -> TimeInterval? {
+        guard let since = weakSince, isFresh(now: now) else { return nil }
+        return max(0, now - since)
+    }
+
+    func sampleAge(now: TimeInterval) -> TimeInterval? {
+        guard let last = lastSampleAt else { return nil }
+        return max(0, now - last)
+    }
+
     func lockReason(now: TimeInterval, awayDelay: TimeInterval, signalTimeout: TimeInterval) -> ProximityLockReason? {
         if isWeak(now: now, delay: awayDelay) { return .away }
         if let last = lastSampleAt ?? startedAt, now - last >= signalTimeout { return .lost }

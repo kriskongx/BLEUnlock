@@ -26,6 +26,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>BLEUnlock uses Bluetooth to detect devices.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>BLEUnlock uses Location access only to read the current Wi-Fi network name (SSID) for Trusted Wi-Fi auto-lock deferral.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>BLEUnlock uses Automation to pause and resume playback in supported apps while your Mac locks and unlocks.</string>
 	<key>NSHumanReadableCopyright</key>
