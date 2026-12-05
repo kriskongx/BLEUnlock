@@ -819,12 +819,12 @@ struct DeviceMenuItemView {
                 }
                 macInheritLog("newDevice: no monitored device matched MAC=\(normalized)")
             }
-            // Suppress unmonitored device if its name matches a monitored device
+            // Suppress unmonitored device if its real identifying name matches a monitored device
             // that already has a confirmed MAC address, skip adding — likely a
             // UUID rotation awaiting correlation.
-            if mac == nil, let name = device.currentResolvedName() {
+            if mac == nil, let name = device.resolvedIdentifyingName() {
                 for (monUUID, monDev) in ble.devices where ble.isMonitoring(uuid: monUUID) && monDev.macAddr != nil {
-                    if monDev.currentResolvedName() == name {
+                    if monDev.resolvedIdentifyingName() == name {
                         macInheritLog("newDevice: suppressing name-match duplicate \(device.uuid.uuidString) (\(name)) for monitored \(monUUID.uuidString)")
                         return
                     }
@@ -859,11 +859,11 @@ struct DeviceMenuItemView {
                 }
             }
         }
-        // Suppress unmonitored device if its name matches a monitored device
+        // Suppress unmonitored device if its real identifying name matches a monitored device
         // that already has a confirmed MAC address (awaiting MAC correlation).
-        if !ble.isMonitoring(uuid: device.uuid), let name = device.currentResolvedName() {
+        if !ble.isMonitoring(uuid: device.uuid), let name = device.resolvedIdentifyingName() {
             for (monUUID, monDev) in ble.devices where ble.isMonitoring(uuid: monUUID) && monDev.macAddr != nil {
-                if monDev.currentResolvedName() == name {
+                if monDev.resolvedIdentifyingName() == name {
                     macInheritLog("updateDevice: suppressing name-match duplicate \(device.uuid.uuidString) (\(name)) for monitored \(monUUID.uuidString)")
                     // Remove if already in list
                     if let menuItem = deviceDict.removeValue(forKey: device.uuid) {
@@ -1069,9 +1069,9 @@ struct DeviceMenuItemView {
                         return false
                     }()
                     let hasMonitoredName: Bool = {
-                        if let name = device.currentResolvedName() {
+                        if let name = device.resolvedIdentifyingName() {
                             for (mUUID, mDev) in ble.devices where ble.isMonitoring(uuid: mUUID) && mDev.macAddr != nil {
-                                if mDev.currentResolvedName() == name { return true }
+                                if mDev.resolvedIdentifyingName() == name { return true }
                             }
                         }
                         return false
