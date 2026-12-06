@@ -2,8 +2,8 @@
 
 ## 请注意：本应用不在 Mac App Store 发布，你可以在这里免费获取。
 
-![CI](https://github.com/Skyearn/BLEUnlock/workflows/CI/badge.svg)
-![Github All Releases](https://img.shields.io/github/downloads/Skyearn/BLEUnlock/total.svg)
+![CI](https://github.com/kriskongx/BLEUnlock/actions/workflows/test.yml/badge.svg)
+![Github All Releases](https://img.shields.io/github/downloads/kriskongx/BLEUnlock/total.svg)
 
 BLEUnlock 是一款常驻菜单栏的小工具，可以根据 iPhone、Apple Watch 或其他蓝牙低功耗设备与 Mac 的距离，自动锁定或解锁 Mac。
 
@@ -50,17 +50,7 @@ BLEUnlock 通过 BLE MAC 地址识别设备，并根据 RSSI 信号强度判断�
 
 ## 安装
 
-### 使用 Homebrew Cask
-
-```sh
-brew install --cask Skyearn/tap/bleunlock
-```
-
-> 这里使用的是这个 fork 自己维护的 Homebrew tap。Homebrew 官方仓库里的 `bleunlock` cask 可能仍然指向上游项目。
-
-### 手动安装
-
-从 [Releases](https://github.com/Skyearn/BLEUnlock/releases) 下载 dmg 文件，打开后将 BLEUnlock 拖到“应用程序”文件夹。
+从 [Releases](https://github.com/kriskongx/BLEUnlock/releases) 下载 dmg 文件，打开后将 BLEUnlock 拖到“应用程序”文件夹。
 
 > 注意：这个 fork 没有加入 Apple Developer Program，因此发布版本无法使用 Apple Developer ID 进行分发签名和公证。首次启动时，macOS 可能会拦截应用。
 >

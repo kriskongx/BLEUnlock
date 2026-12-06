@@ -1,10 +1,18 @@
 import Cocoa
 
-private let KEY = "lastUpdateCheck"
+enum RepositoryLinks {
+    static let repository = "kriskongx/BLEUnlock"
+    private static let webURL = "https://github.com/\(repository)"
+
+    static let homepage = URL(string: "\(webURL)#readme")!
+    static let releases = URL(string: "\(webURL)/releases")!
+    static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+}
+
+private let lastUpdateCheckKey = "lastUpdateCheck.\(RepositoryLinks.repository)"
 private let INTERVAL = 24.0 * 60 * 60
 private var notified = false
-private var lastCheckAt = UserDefaults.standard.double(forKey: KEY)
-private let releasesURL = URL(string: "https://api.github.com/repos/Skyearn/BLEUnlock/releases/latest")!
+private var lastCheckAt = UserDefaults.standard.double(forKey: lastUpdateCheckKey)
 private let autoCheckUpdatesKey = "autoCheckUpdates"
 private let pendingUpdateVersionKey = "pendingUpdateVersion"
 private let pendingUpdateDownloadURLKey = "pendingUpdateDownloadURL"
@@ -60,6 +68,11 @@ func pendingUpdate() -> PendingUpdate? {
         return nil
     }
 
+    guard releaseURL.absoluteString.hasPrefix("\(RepositoryLinks.releases.absoluteString)/tag/") else {
+        clearPendingUpdate()
+        return nil
+    }
+
     if let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
        normalizedVersion(currentVersion) == normalizedVersion(version) {
         clearPendingUpdate()
@@ -89,7 +102,7 @@ func clearPendingUpdate() {
 }
 
 private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void)? = nil) {
-    var request = URLRequest(url: releasesURL)
+    var request = URLRequest(url: RepositoryLinks.latestReleaseAPI)
     request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     let task = URLSession.shared.dataTask(with: request) { data, _, error in
         if let error {
@@ -108,7 +121,7 @@ private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void
         }
 
         lastCheckAt = NSDate().timeIntervalSince1970
-        UserDefaults.standard.set(lastCheckAt, forKey: KEY)
+        UserDefaults.standard.set(lastCheckAt, forKey: lastUpdateCheckKey)
         let result = compareVersions(releaseInfo: releaseInfo, shouldNotify: !force)
         completion?(result)
     }

@@ -2,8 +2,8 @@
 
 ## Please note that I don't distribute this app on the Mac App Store. You can find it here for free! 
 
-![CI](https://github.com/Skyearn/BLEUnlock/workflows/CI/badge.svg)
-![Github All Releases](https://img.shields.io/github/downloads/Skyearn/BLEUnlock/total.svg)
+![CI](https://github.com/kriskongx/BLEUnlock/actions/workflows/test.yml/badge.svg)
+![Github All Releases](https://img.shields.io/github/downloads/kriskongx/BLEUnlock/total.svg)
 
 BLEUnlock is a small menu bar utility that locks and unlocks your Mac by proximity of your iPhone, Apple Watch, or any other Bluetooth Low Energy device.
 
@@ -50,17 +50,7 @@ For users who need both security and convenience, consider using Apple's built-i
 
 ## Installation
 
-### Using Homebrew Cask
-
-```sh
-brew install --cask Skyearn/tap/bleunlock
-```
-
-> This uses this fork's own Homebrew tap. The official `bleunlock` cask in Homebrew may still point to the upstream project.
-
-### Manual installation
-
-Download the dmg file from [Releases](https://github.com/Skyearn/BLEUnlock/releases), open it, and move BLEUnlock to the Applications folder.
+Download the dmg file from [Releases](https://github.com/kriskongx/BLEUnlock/releases), open it, and move BLEUnlock to the Applications folder.
 
 > NOTE: This fork is not enrolled in the Apple Developer Program, so release builds cannot be distributed with Apple Developer ID signing and notarization. macOS may therefore block the app on first launch.
 >

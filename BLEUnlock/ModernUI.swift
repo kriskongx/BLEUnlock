@@ -3108,13 +3108,13 @@ private struct AboutView: View {
                 aboutLinkRow(
                     symbol: "globe",
                     title: t("ui_about_homepage"),
-                    url: URL(string: "https://github.com/Skyearn/BLEUnlock#readme")!
+                    url: RepositoryLinks.homepage
                 )
                 SettingsRowDivider()
                 aboutLinkRow(
                     symbol: "doc.text",
-                    title: t("ui_about_changelog"),
-                    url: URL(string: "https://github.com/Skyearn/BLEUnlock/blob/master/CHANGELOG.md")!
+                    title: t("open_releases"),
+                    url: RepositoryLinks.releases
                 )
             }
             .background(
