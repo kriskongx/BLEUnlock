@@ -325,7 +325,7 @@ fi
 
 step "计算版本号"
 
-BASE_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+BASE_TAG="$(git describe --tags --match 'v[0-9]*' --match '[0-9]*' --abbrev=0 2>/dev/null || true)"
 CSS_VERSION="${BASE_TAG#v}"
 if [[ -z "${CSS_VERSION}" ]]; then
     CSS_VERSION="0.0.0"
