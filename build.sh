@@ -156,24 +156,31 @@ run_tests() {
     local cache_dir="${TEST_TMPDIR}/module-cache"
     mkdir -p "${cache_dir}"
 
+    local arch
+    arch="$(uname -m)"
+    local macos_target="${arch}-apple-macosx10.13"
+
     info "1/2 接近度与防误锁逻辑测试…"
-    swiftc -module-cache-path "${cache_dir}" \
+    swiftc -target "${macos_target}" -module-cache-path "${cache_dir}" \
         BLEUnlock/ProximityEvidence.swift \
         Tests/main.swift \
         -o "${TEST_TMPDIR}/test_proximity"
     "${TEST_TMPDIR}/test_proximity"
 
     info "2/2 设备命名、快捷键与信号校准测试…"
-    swiftc -module-cache-path "${cache_dir}" \
+    swiftc -target "${macos_target}" -module-cache-path "${cache_dir}" \
         -import-objc-header BLEUnlock/BLEUnlock-Bridging-Header.h \
         BLEUnlock/ProximityEvidence.swift \
         BLEUnlock/appleDeviceNames.swift \
         BLEUnlock/LEDeviceInfo.swift \
         BLEUnlock/BLE.swift \
+        BLEUnlock/FeatureModels.swift \
         BLEUnlock/HotKeyManager.swift \
         Tests/features_test.swift \
         -framework Cocoa \
         -framework Carbon \
+        -framework CoreAudio \
+        -framework CoreMediaIO \
         -framework CoreBluetooth \
         -framework IOBluetooth \
         -o "${TEST_TMPDIR}/test_features"
@@ -457,11 +464,16 @@ if [[ "${INSTALL}" == true ]]; then
     if [[ -d "${TARGET}" ]]; then
         warn "发现已有版本:"
         warn "${TARGET}"
-
-        sudo rm -rf "${TARGET}"
     fi
 
-    sudo cp -R "${APP_PATH}" "${INSTALL_DIR}/"
+    if [[ -w "${INSTALL_DIR}" ]] && { [[ ! -e "${TARGET}" ]] || [[ -O "${TARGET}" ]]; }; then
+        rm -rf "${TARGET}"
+        cp -R "${APP_PATH}" "${INSTALL_DIR}/"
+    else
+        sudo rm -rf "${TARGET}"
+        sudo cp -R "${APP_PATH}" "${INSTALL_DIR}/"
+        sudo chown -R "$(id -un):admin" "${TARGET}"
+    fi
 
     success "安装完成"
     info "${TARGET}"

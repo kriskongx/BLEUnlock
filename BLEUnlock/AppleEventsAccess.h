@@ -19,7 +19,11 @@ static inline OSStatus BLEUnlockDeterminePermissionToAutomateBundleID(CFStringRe
         return status;
     }
 
-    status = AEDeterminePermissionToAutomateTarget(&target, kCoreEventClass, kAEOpenApplication, askUserIfNeeded);
+    if (@available(macOS 10.14, *)) {
+        status = AEDeterminePermissionToAutomateTarget(&target, kCoreEventClass, kAEOpenApplication, askUserIfNeeded);
+    } else {
+        status = noErr;
+    }
     AEDisposeDesc(&target);
     return status;
 }
