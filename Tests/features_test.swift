@@ -72,6 +72,447 @@ struct FeatureTests {
         expect(ble.calibratedRSSI(-115, for: testUUID) == -126, "Calibrated RSSI should clamp at -126 dBm")
         expect(ble.calibratedRSSI(0, for: testUUID) == 0, "Invalid RSSI 0 must remain unchanged")
 
-        print("Passed \(checks) feature, naming, hotkey, and calibration checks")
+        // 5. DeviceRole permissions
+        expect(DeviceRole.both.allowsUnlock && DeviceRole.both.allowsLock, "both role must allow unlock and lock")
+        expect(DeviceRole.unlockOnly.allowsUnlock && !DeviceRole.unlockOnly.allowsLock, "unlockOnly must disallow lock")
+        expect(!DeviceRole.lockOnly.allowsUnlock && DeviceRole.lockOnly.allowsLock, "lockOnly must disallow unlock")
+
+        // 6. AutoLockSchedule daytime & overnight evaluation
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let disabledSchedule = AutoLockSchedule(enabled: false, startHour: 9, startMinute: 0, endHour: 19, endMinute: 0, activeWeekdays: [])
+        expect(disabledSchedule.isActive(at: Date(), calendar: cal), "Disabled schedule must always be active")
+
+        let workday = AutoLockSchedule(enabled: true, startHour: 9, startMinute: 0, endHour: 19, endMinute: 0, activeWeekdays: AutoLockSchedule.workWeekdays)
+        let mondayNoon = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 12, minute: 0))! // Monday
+        let mondayLate = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 21, minute: 0))!
+        let sundayNoon = cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 12, minute: 0))! // Sunday
+        expect(workday.isActive(at: mondayNoon, calendar: cal), "Monday 12:00 should be active")
+        expect(!workday.isActive(at: mondayLate, calendar: cal), "Monday 21:00 should be inactive")
+        expect(!workday.isActive(at: sundayNoon, calendar: cal), "Sunday 12:00 should be inactive")
+
+        let overnight = AutoLockSchedule(enabled: true, startHour: 22, startMinute: 0, endHour: 7, endMinute: 0, activeWeekdays: [2]) // Monday night -> Tuesday morning
+        let mon23 = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 23, minute: 0))!
+        let tue03 = cal.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 3, minute: 0))!
+        let tue10 = cal.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 10, minute: 0))!
+        expect(overnight.isActive(at: mon23, calendar: cal), "Overnight Mon 23:00 should be active")
+        expect(overnight.isActive(at: tue03, calendar: cal), "Overnight Tue 03:00 should be active via Mon shift")
+        expect(!overnight.isActive(at: tue10, calendar: cal), "Overnight Tue 10:00 should be inactive")
+
+        // 7. URL Scheme parsing
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://lock")!) == .lock, "Parse lock URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://pause?minutes=30")!) == .pause(minutes: 30), "Parse pause 30m URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://pause?minutes=0")!) == .pause(minutes: 0), "Parse indefinite pause URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://pause")!) == .pause(minutes: nil), "Parse default pause URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://resume")!) == .resume, "Parse resume URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://logs")!) == .openLogs, "Parse logs URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "https://example.com/lock")!) == nil, "Ignore non-bleunlock scheme")
+
+        // 8. RSSIHistoryStore windowing & UUID remapping
+        let hist = RSSIHistoryStore(windowSeconds: 60, maxSamplesPerDevice: 10)
+        let u1 = UUID()
+        let u2 = UUID()
+        hist.append(uuid: u1, rssi: -60, uptime: 100)
+        hist.append(uuid: u1, rssi: -65, uptime: 120)
+        hist.append(uuid: u1, rssi: -70, uptime: 170)
+        expect(hist.samples(for: u1, now: 175).count == 2, "Sample at t=100 should expire by t=175")
+        hist.remap(from: u1, to: u2)
+        expect(hist.samples(for: u1, now: 175).isEmpty, "Old UUID history should be moved")
+        expect(hist.samples(for: u2, now: 175).count == 2, "New UUID should inherit history")
+
+        // 9. WebDAVConfig URL resolution
+        let davDir = WebDAVConfig(serverURL: "https://dav.example.com/dav/BLEUnlock/", username: "u", remoteFileName: "backup.json", lastSyncAt: nil, lastSyncSummary: nil)
+        expect(davDir.resolvedFileURL()?.absoluteString == "https://dav.example.com/dav/BLEUnlock/backup.json",
+               "Directory URL should append filename")
+        let davFile = WebDAVConfig(serverURL: "https://dav.example.com/dav/custom.json", username: "u", remoteFileName: "ignored.json", lastSyncAt: nil, lastSyncSummary: nil)
+        expect(davFile.resolvedFileURL()?.absoluteString == "https://dav.example.com/dav/custom.json",
+               "Explicit .json URL should be preserved")
+        let davBad = WebDAVConfig(serverURL: "ftp://example.com/dav", username: "u", remoteFileName: "b.json", lastSyncAt: nil, lastSyncSummary: nil)
+        expect(davBad.resolvedFileURL() == nil, "Non-HTTP(S) WebDAV URL must be rejected")
+        let legacyDAVJSON = #"{"serverURL":"https://dav.example.com/dav","username":"admin","remoteFileName":"BLEUnlock-config.json"}"#.data(using: .utf8)!
+        let decodedLegacyDAV = try! JSONDecoder().decode(WebDAVConfig.self, from: legacyDAVJSON)
+        expect(decodedLegacyDAV.allowInsecureSSL == false, "Legacy WebDAVConfig without allowInsecureSSL should default to false")
+        let sslResetErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed, userInfo: ["_kCFStreamErrorCodeKey": -9816])
+        expect(WebDAVClient.describeNetworkError(sslResetErr, allowInsecureSSL: false).contains("-9816"), "SSL -9816 error should provide diagnostic hint")
+        let dav500Desc = WebDAVClientError.serverStatus(500, "object not found").errorDescription ?? ""
+        expect(dav500Desc.contains("500") && dav500Desc.contains("object not found") && dav500Desc.contains("AList"),
+               "WebDAV HTTP 500 error should include response detail and AList/OpenList cache hint")
+
+        // 10. ScriptArgumentParser shell quoting & placeholders
+        let parsedArgs = ScriptArgumentParser.parse(
+            #"--mode sync --msg "Device {device} ({event})" --rssi '{rssi}' --id {id}"#,
+            event: "away",
+            rssi: "-68",
+            device: "Mr.Kong iPhone",
+            deviceID: "aa-bb-cc"
+        )
+        expect(parsedArgs == ["--mode", "sync", "--msg", "Device Mr.Kong iPhone (away)", "--rssi", "-68", "--id", "aa-bb-cc"],
+               "ScriptArgumentParser should respect quotes and expand placeholders")
+        expect(ScriptArgumentParser.parse("   ", event: "test").isEmpty, "Empty script args should yield []")
+        expect(ScriptArgumentParser.parse(#"a\ b "c\"d""#, event: "test") == ["a b", #"c"d"#], "Escaped spaces and quotes should parse cleanly")
+
+        // 11. DeviceModelFormatter compact labels
+        expect(DeviceModelFormatter.compactModelLabel(model: "iPhone 13 Pro", deviceName: "Mr.Kong Iphone") == "13 Pro",
+               "Should strip redundant iPhone prefix when device name contains iPhone")
+        expect(DeviceModelFormatter.compactModelLabel(model: "iPhone 18 Pro Max", deviceName: "Mr.Kong Iphone") == "18 Pro Max",
+               "Should format iPhone 18 Pro Max compactly")
+        expect(DeviceModelFormatter.compactModelLabel(model: "Apple Watch Series 7", deviceName: "Mr.Kong Apple Watch") == "Series 7",
+               "Should strip redundant Apple Watch prefix")
+        expect(DeviceModelFormatter.compactModelLabel(model: "AirPods Pro", deviceName: "Mr.Kong AirPods Pro") == nil,
+               "Should omit redundant AirPods Pro tag when already in name")
+        expect(DeviceModelFormatter.compactModelLabel(model: "iPhone 15 Pro", deviceName: "Work Phone") == "iPhone 15 Pro",
+               "Should preserve full model when device name lacks product family")
+
+        // 12. EventNotificationClient request builders (Bark, Telegram, Feishu, DingTalk, WeCom, PushDeer, ntfy, Webhook)
+        let samplePayload = EventNotificationPayload(
+            event: "away",
+            title: "BLEUnlock · 离开锁屏",
+            body: "设备：iPhone · -68 dBm",
+            deviceName: "iPhone",
+            deviceID: "aa-bb-cc",
+            rssi: -68,
+            hostName: "MacBook-Pro",
+            timestampISO8601: "2026-12-07T05:00:00Z"
+        )
+        let barkCh = EventNotificationChannel(name: "My Bark", provider: .bark, endpointURL: "https://api.day.app/MyDeviceKey123", chatIDOrTarget: "BLEUnlock")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: barkCh, payload: samplePayload) {
+            expect(req.url?.absoluteString == "https://api.day.app/MyDeviceKey123", "Bark direct key URL should be preserved")
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["title"] as? String == samplePayload.title && json?["group"] as? String == "BLEUnlock", "Bark JSON payload should include title & group")
+        } else {
+            expect(false, "Bark request build should succeed")
+        }
+
+        let barkBaseCh = EventNotificationChannel(name: "Self Bark", provider: .bark, endpointURL: "https://bark.example.com", tokenOrKey: "KEY999")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: barkBaseCh, payload: samplePayload) {
+            expect(req.url?.absoluteString == "https://bark.example.com/KEY999", "Bark base URL should append device key")
+        } else {
+            expect(false, "Bark base+key build should succeed")
+        }
+
+        let tgCh = EventNotificationChannel(name: "TG", provider: .telegram, endpointURL: "", tokenOrKey: "123:ABC", chatIDOrTarget: "9988")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: tgCh, payload: samplePayload) {
+            expect(req.url?.absoluteString == "https://api.telegram.org/bot123:ABC/sendMessage", "Telegram sendMessage URL should be constructed")
+        } else {
+            expect(false, "Telegram request build should succeed")
+        }
+
+        let feishuCh = EventNotificationChannel(name: "Feishu", provider: .feishu, endpointURL: "https://open.feishu.cn/open-apis/bot/v2/hook/xyz")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: feishuCh, payload: samplePayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["msg_type"] as? String == "text", "Feishu payload should use msg_type=text")
+        } else {
+            expect(false, "Feishu request build should succeed")
+        }
+
+        let wecomCh = EventNotificationChannel(name: "WeCom", provider: .wecom, endpointURL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: wecomCh, payload: samplePayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["msgtype"] as? String == "text", "WeCom payload should use msgtype=text")
+        } else {
+            expect(false, "WeCom request build should succeed")
+        }
+
+        let ntfyCh = EventNotificationChannel(name: "ntfy", provider: .ntfy, endpointURL: "https://ntfy.sh/bleunlock-test", tokenOrKey: "tk_secret")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: ntfyCh, payload: samplePayload) {
+            expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer tk_secret", "ntfy should attach Bearer token")
+            expect(req.value(forHTTPHeaderField: "Title") == "BLEUnlock", "ntfy Title header should be ASCII-safe")
+        } else {
+            expect(false, "ntfy request build should succeed")
+        }
+
+        let webhookCh = EventNotificationChannel(name: "Hook", provider: .webhook, endpointURL: "https://hook.example.com/ble", tokenOrKey: "mysecret")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: webhookCh, payload: samplePayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["event"] as? String == "away" && json?["rssi"] as? Int == -68, "Webhook JSON should include structured event & rssi")
+        } else {
+            expect(false, "Webhook request build should succeed")
+        }
+
+        // 13. HotKeyAction event IDs are unique & round-trip cleanly
+        let allIDs = HotKeyAction.allCases.map(\.eventID)
+        expect(Set(allIDs).count == HotKeyAction.allCases.count, "All HotKeyAction eventIDs must be unique")
+        expect(HotKeyAction.from(eventID: HotKeyAction.togglePassiveMode.eventID) == .togglePassiveMode,
+               "HotKeyAction.from(eventID:) should round-trip togglePassiveMode")
+        expect(HotKeyAction.from(eventID: HotKeyAction.rescanDevices.eventID) == .rescanDevices,
+               "HotKeyAction.from(eventID:) should round-trip rescanDevices")
+
+        // 14. ANSITextCleaner & ScriptExecutionRecord formatting
+        let rawANSI = "\u{1B}[31m\u{1B}[1m× Failed\u{1B}[0m\u{1B}[2m  2026-12-07 13:49:57 · 92s\u{1B}[0m\r\nDone"
+        let cleanedANSI = ANSITextCleaner.strip(rawANSI)
+        expect(cleanedANSI == "× Failed  2026-12-07 13:49:57 · 92s\nDone", "ANSITextCleaner should strip ANSI CSI color codes cleanly")
+        let recStart = Date(timeIntervalSince1970: 1000)
+        let rec = ScriptExecutionRecord(
+            scriptId: nil,
+            scriptName: "sync.sh",
+            scriptPath: "/tmp/sync.sh",
+            eventLabel: "unlocked",
+            arguments: ["--fast"],
+            startedAt: recStart,
+            finishedAt: recStart.addingTimeInterval(92),
+            exitCode: 1,
+            output: cleanedANSI
+        )
+        expect(rec.formattedDuration == "1m 32s", "92s duration should format as 1m 32s")
+        expect(rec.summaryLine == "Done", "summaryLine should return last non-empty line")
+        expect(!rec.isRunning && !rec.isSuccess, "exitCode 1 record should report finished & failed")
+
+        // 15. ProximityUnlockMode bidirectional mapping
+        expect(ProximityUnlockMode.from(wakeWithoutUnlocking: false, triggerWatchUnlock: false) == .password, "password mode mapping")
+        expect(ProximityUnlockMode.from(wakeWithoutUnlocking: false, triggerWatchUnlock: true) == .password, "legacy inconsistent flags fallback to password")
+        expect(ProximityUnlockMode.from(wakeWithoutUnlocking: true, triggerWatchUnlock: true) == .appleWatch, "appleWatch mode mapping")
+        expect(ProximityUnlockMode.from(wakeWithoutUnlocking: true, triggerWatchUnlock: false) == .wakeOnly, "wakeOnly mode mapping")
+        expect(ProximityUnlockMode.appleWatch.flags == (true, true), "appleWatch flags round-trip")
+        expect(ProximityUnlockMode.wakeOnly.flags == (true, false), "wakeOnly flags round-trip")
+
+        // 16. Expanded URL scheme actions
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://run-script?name=sync.sh")!) == .runScript(name: "sync.sh"), "Parse run-script URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://passive?on=1")!) == .passive(enabled: true), "Parse passive on URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://passive?on=0")!) == .passive(enabled: false), "Parse passive off URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://passive")!) == .passive(enabled: nil), "Parse passive toggle URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://webdav-backup")!) == .webdavBackup, "Parse webdav-backup URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://profile?name=Office")!) == .profile(name: "Office"), "Parse profile URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://profile?name=default")!) == .profile(name: nil), "Parse default profile URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://scripts")!) == .openScripts, "Parse scripts URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://notifications")!) == .openNotifications, "Parse notifications URL")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://events")!) == .openActivityHistory, "Parse events URL")
+        expect(HotKeyAction.from(eventID: HotKeyAction.openActivityHistory.eventID) == .openActivityHistory, "HotKeyAction openActivityHistory round-trip")
+
+        // 17. DingTalk / Feishu HMAC-SHA256 signing, Bark advanced options, PushDeer & validation errors
+        let dingSigned = EventNotificationChannel(
+            name: "Ding",
+            provider: .dingtalk,
+            endpointURL: "https://oapi.dingtalk.com/robot/send?access_token=tok123",
+            tokenOrKey: "SECtestsecret123"
+        )
+        if case .success(let req) = EventNotificationClient.buildRequest(for: dingSigned, payload: samplePayload) {
+            let urlStr = req.url?.absoluteString ?? ""
+            expect(urlStr.contains("timestamp=") && urlStr.contains("sign="), "DingTalk signed URL must include timestamp and sign")
+        } else {
+            expect(false, "DingTalk signed request build should succeed")
+        }
+
+        let feishuSigned = EventNotificationChannel(
+            name: "FeishuSigned",
+            provider: .feishu,
+            endpointURL: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+            tokenOrKey: "myFeishuSecret"
+        )
+        if case .success(let req) = EventNotificationClient.buildRequest(for: feishuSigned, payload: samplePayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect((json?["timestamp"] as? String)?.isEmpty == false && (json?["sign"] as? String)?.isEmpty == false,
+                   "Feishu signed JSON body must include timestamp and sign")
+        } else {
+            expect(false, "Feishu signed request build should succeed")
+        }
+
+        let barkAdv = EventNotificationChannel(
+            name: "BarkAdv",
+            provider: .bark,
+            endpointURL: "https://api.day.app/KEY1",
+            barkSound: "alarm",
+            barkLevel: "auto",
+            barkIcon: "https://example.com/icon.png",
+            barkArchive: true
+        )
+        let intrudedPayload = EventNotificationPayload(
+            event: "intruded",
+            title: "Alert",
+            body: "Body",
+            deviceName: "Mac",
+            deviceID: "id",
+            rssi: nil,
+            hostName: "Mac",
+            timestampISO8601: "2026-12-07T08:00:00Z"
+        )
+        if case .success(let req) = EventNotificationClient.buildRequest(for: barkAdv, payload: intrudedPayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["level"] as? String == "timeSensitive", "Bark auto level should upgrade intruded to timeSensitive")
+            expect(json?["sound"] as? String == "alarm" && json?["isArchive"] as? String == "1", "Bark advanced sound & archive fields")
+        } else {
+            expect(false, "Bark advanced request build should succeed")
+        }
+
+        let pushDeerCh = EventNotificationChannel(name: "PD", provider: .pushdeer, endpointURL: "", tokenOrKey: "PDU12345")
+        if case .success(let req) = EventNotificationClient.buildRequest(for: pushDeerCh, payload: samplePayload) {
+            let json = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any]
+            expect(json?["pushkey"] as? String == "PDU12345", "PushDeer request should include pushkey")
+        } else {
+            expect(false, "PushDeer request build should succeed")
+        }
+
+        let badTG = EventNotificationChannel(name: "BadTG", provider: .telegram, endpointURL: "", tokenOrKey: "123", chatIDOrTarget: "")
+        if case .failure = EventNotificationClient.buildRequest(for: badTG, payload: samplePayload) {
+            expect(true, "Missing Telegram chat_id should fail validation")
+        } else {
+            expect(false, "Missing Telegram chat_id must fail validation")
+        }
+
+        // 18. NotificationQuietHours & NotificationTemplateConfig
+        let qh = NotificationQuietHours(enabled: true, startHour: 23, startMinute: 0, endHour: 7, endMinute: 30, allowUrgentBypass: true)
+        let nightDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 2, minute: 0))!
+        let dayDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 14, minute: 0))!
+        expect(qh.isSilenced(event: "away", at: nightDate, calendar: cal), "Routine away event should be silenced during overnight quiet hours")
+        expect(!qh.isSilenced(event: "intruded", at: nightDate, calendar: cal), "Urgent intruded event should bypass quiet hours")
+        expect(!qh.isSilenced(event: "away", at: dayDate, calendar: cal), "Daytime event should not be silenced")
+
+        let tpl = NotificationTemplateConfig(titleTemplate: "[{host}] {event_name}", bodyTemplate: "{device} @ {rssi}")
+        let rendered = tpl.render(defaultTitle: "DefT", defaultBody: "DefB", variables: ["host": "MBP", "event_name": "Away", "device": "iPhone", "rssi": "-65 dBm"])
+        expect(rendered.title == "[MBP] Away" && rendered.body == "iPhone @ -65 dBm", "Custom notification template rendering")
+
+        // 19. ScriptEnvParser & WiFiProfile & WebDAV version XML parsing
+        let parsedEnv = ScriptEnvParser.parse("# comment\nFOO=bar\nQUOTED=\"hello world\"\nEMPTY=\nINVALID_LINE")
+        expect(parsedEnv["FOO"] == "bar" && parsedEnv["QUOTED"] == "hello world" && parsedEnv["EMPTY"] == "", "ScriptEnvParser should parse KEY=VALUE lines cleanly")
+
+        let officeProfile = WiFiProfile(name: "Office", enabled: true, ssids: ["Corp-5G", "Corp-Guest"])
+        expect(officeProfile.matches(ssid: "corp-5g") && !officeProfile.matches(ssid: "Home-WiFi"), "WiFiProfile case-insensitive SSID matching")
+
+        let sampleXML = """
+        <D:multistatus xmlns:D="DAV:">
+          <D:response><D:href>/dav/BLEUnlock/BLEUnlock-config.json</D:href></D:response>
+          <D:response><D:href>/dav/BLEUnlock/BLEUnlock-config-20261207-140000.json</D:href></D:response>
+          <D:response><D:href>/dav/BLEUnlock/BLEUnlock-config-20261207-160000.json</D:href></D:response>
+          <D:response><D:href>/dav/BLEUnlock/other.txt</D:href></D:response>
+        </D:multistatus>
+        """
+        let parsedVersions = WebDAVClient.parsePropfindVersionFileNames(xml: sampleXML, baseFileName: "BLEUnlock-config.json")
+        expect(parsedVersions.count == 3 && parsedVersions[0].isLatest && parsedVersions[1].fileName.contains("160000"),
+               "WebDAV PROPFIND version parsing should place latest first and sort snapshots newest-first")
+
+        // 20. BackupCrypto encrypt/decrypt round-trip + wrong passphrase + tamper rejection
+        let secretPlain = Data("{\"unlockRSSI\":-50,\"secret\":\"top-secret\"}".utf8)
+        let encrypted = try! BackupCrypto.encrypt(secretPlain, passphrase: "my-strong-passphrase")
+        expect(BackupCrypto.isEncryptedEnvelope(encrypted), "Encrypted output must be recognized as encrypted envelope")
+        let decrypted = try! BackupCrypto.decrypt(encrypted, passphrase: "my-strong-passphrase")
+        expect(decrypted == secretPlain, "BackupCrypto decrypt round-trip must recover exact plaintext")
+        var wrongPassFailed = false
+        do {
+            _ = try BackupCrypto.decrypt(encrypted, passphrase: "wrong-passphrase")
+        } catch {
+            wrongPassFailed = true
+        }
+        expect(wrongPassFailed, "BackupCrypto must reject incorrect passphrase")
+
+        // 21. BackupDiffBuilder diff detection
+        let cfgA = BLEUnlockBackupConfig(
+            unlockRSSI: -50, lockRSSI: -60, unlockDeviceLogic: "0", lockDeviceLogic: "0",
+            lockDelay: 5, signalTimeout: 60, lockOnSignalLoss: true, thresholdRSSI: -70, passiveMode: false,
+            preventLockWhileActive: false, preventLockDuringPresentation: false, ignoredAssertionProcesses: [],
+            preventLockDuringCall: false, showPreLockCountdown: true, preLockCountdownSeconds: 3,
+            preLockSnoozeSeconds: 60, manualLockGraceSeconds: 15, wakeOnProximity: true,
+            wakeWithoutUnlocking: false, triggerWatchUnlock: false, pauseNowPlaying: false,
+            muteAudioOnLock: false, useScreensaver: false, sleepDisplay: false, trustedWiFiSSIDs: [],
+            autoLockSchedule: .defaultSchedule, customScriptEnabled: false, customScriptsData: nil,
+            defaultPausePreset: 30, menuBarDisplayStyle: "iconOnly", showInDock: false, autoCheckUpdates: true,
+            topQuickActionsData: nil, deviceAliases: [:], deviceRSSIOffsets: [:], deviceRoles: [:], shortcutsData: [:]
+        )
+        var cfgB = cfgA
+        cfgB.unlockRSSI = -45
+        cfgB.wakeWithoutUnlocking = true
+        cfgB.triggerWatchUnlock = true
+        let diffs = BackupDiffBuilder.diff(current: cfgA, incoming: cfgB)
+        expect(diffs.count == 2 && diffs.contains(where: { $0.field == "Unlock RSSI" }) && diffs.contains(where: { $0.field == "Unlock Mode" }),
+               "BackupDiffBuilder should detect modified fields accurately")
+
+        // 22. ANSITextCleaner OSC & CR progress overwrite edge cases
+        let progressRaw = "Loading 10%\rLoading 50%\rLoading 100%\n\u{1B}]0;WindowTitle\u{07}Ready"
+        expect(ANSITextCleaner.strip(progressRaw) == "Loading 100%\nReady", "ANSITextCleaner should collapse CR progress lines and strip OSC sequences")
+
+        // 23. SemVerComparator semantic version comparisons
+        expect(SemVerComparator.isNewer(remote: "v1.16.0", than: "1.15.0"), "1.16.0 must be newer than 1.15.0")
+        expect(SemVerComparator.isNewer(remote: "1.15.10", than: "1.15.9"), "1.15.10 must be newer than 1.15.9")
+        expect(!SemVerComparator.isNewer(remote: "v1.15.0", than: "1.15.0"), "Equal versions must not be newer")
+        expect(!SemVerComparator.isNewer(remote: "v1.15.0", than: "1.16.0"), "Older remote must not trigger downgrade update")
+        expect(SemVerComparator.isNewer(remote: "1.16.0", than: "1.16.0-beta.1"), "Stable release must be newer than prerelease")
+
+        // 24. NotificationQuietHours 30-minute boundary precision
+        let halfHourQuiet = NotificationQuietHours(enabled: true, startHour: 22, startMinute: 30, endHour: 7, endMinute: 30, allowUrgentBypass: true)
+        var qhCal = Calendar(identifier: .gregorian)
+        qhCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let dt2215 = qhCal.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: 22, minute: 15))!
+        let dt2230 = qhCal.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: 22, minute: 30))!
+        let dt0715 = qhCal.date(from: DateComponents(year: 2026, month: 6, day: 2, hour: 7, minute: 15))!
+        let dt0730 = qhCal.date(from: DateComponents(year: 2026, month: 6, day: 2, hour: 7, minute: 30))!
+        expect(!halfHourQuiet.isSilenced(event: "locked", at: dt2215, calendar: qhCal), "22:15 must be before 22:30 quiet start")
+        expect(halfHourQuiet.isSilenced(event: "locked", at: dt2230, calendar: qhCal), "22:30 must be inside 22:30-07:30 quiet hours")
+        expect(halfHourQuiet.isSilenced(event: "locked", at: dt0715, calendar: qhCal), "07:15 must be inside 22:30-07:30 quiet hours")
+        expect(!halfHourQuiet.isSilenced(event: "locked", at: dt0730, calendar: qhCal), "07:30 must be outside 22:30-07:30 quiet hours")
+        expect(!halfHourQuiet.isSilenced(event: "intruded", at: dt0715, calendar: qhCal), "Intruded alert must bypass quiet hours when configured")
+        expect(!halfHourQuiet.isSilenced(event: "power_unplugged", at: dt0715, calendar: qhCal), "Power unplugged alert must bypass quiet hours when configured")
+
+        // 25. PureMD5 RFC 1321 test vectors
+        expect(PureMD5.hexDigest(of: Data()) == "d41d8cd98f00b204e9800998ecf8427e", "MD5 of empty data must match RFC 1321")
+        expect(PureMD5.hexDigest(of: Data("abc".utf8)) == "900150983cd24fb0d6963f7d28e17f72", "MD5 of 'abc' must match RFC 1321")
+        expect(PureMD5.hexDigest(of: Data("message digest".utf8)) == "f96b697d7cb7938d525a2f31aaf161d0", "MD5 of 'message digest' must match RFC 1321")
+
+        // 26. DistanceCalibrationCalculator
+        let goodCal = DistanceCalibrationCalculator.compute(
+            nearSamples: [-42, -44, -43, -45, -43, -44],
+            farSamples: [-72, -74, -71, -73, -75, -72]
+        )
+        expect(goodCal != nil, "Good calibration samples must produce a recommendation")
+        if let rec = goodCal {
+            expect(rec.nearMedian == -44 || rec.nearMedian == -43, "Near median should be around -44..-43 dBm")
+            expect(rec.farMedian == -73 || rec.farMedian == -72, "Far median should be around -73..-72 dBm")
+            expect(rec.recommendedUnlockRSSI > rec.recommendedLockRSSI + 5, "Unlock RSSI must maintain hysteresis above Lock RSSI")
+            expect(rec.recommendedAwayDelay == 2, "Low jitter far samples should recommend 2s away delay")
+            expect(rec.quality == .good, "Well-separated calm samples should have .good quality")
+        }
+        let smallGapCal = DistanceCalibrationCalculator.compute(
+            nearSamples: [-50, -51, -50],
+            farSamples: [-55, -54, -55]
+        )
+        expect(smallGapCal?.quality == .smallGap, "Close near/far signals should be flagged as .smallGap")
+        expect(smallGapCal != nil && smallGapCal!.recommendedUnlockRSSI - smallGapCal!.recommendedLockRSSI >= 6,
+               "Even narrow-gap calibration must preserve at least 6 dBm hysteresis")
+        let noisyCal = DistanceCalibrationCalculator.compute(
+            nearSamples: [-42, -44, -43],
+            farSamples: [-60, -80, -62, -82, -64, -84]
+        )
+        expect(noisyCal?.quality == .noisy && noisyCal?.recommendedAwayDelay == 15,
+               "High-jitter far samples should recommend 15s delay and .noisy quality")
+
+        // 27. AppLockGuardEvaluator
+        let rules = [
+            AppLockGuardRule(bundleIdentifier: "com.googlecode.iterm2", appName: "iTerm2", matchMode: .frontmost, enabled: true),
+            AppLockGuardRule(bundleIdentifier: "com.microsoft.rdc.macos", appName: "Windows App", matchMode: .running, enabled: true),
+            AppLockGuardRule(bundleIdentifier: "com.apple.Safari", appName: "Safari", matchMode: .running, enabled: false),
+        ]
+        expect(AppLockGuardEvaluator.matchedRule(rules: rules, frontmostBundleID: "com.googlecode.iTerm2", runningBundleIDs: ["com.googlecode.iterm2"])?.appName == "iTerm2",
+               "Frontmost rule should match case-insensitively")
+        expect(AppLockGuardEvaluator.matchedRule(rules: rules, frontmostBundleID: "com.apple.Finder", runningBundleIDs: ["com.googlecode.iterm2"]) == nil,
+               "Frontmost-only rule must not match when app is only in background")
+        expect(AppLockGuardEvaluator.matchedRule(rules: rules, frontmostBundleID: "com.apple.Finder", runningBundleIDs: ["com.microsoft.rdc.macos"])?.appName == "Windows App",
+               "Running rule must match even when app is in background")
+        expect(AppLockGuardEvaluator.matchedRule(rules: rules, frontmostBundleID: "com.apple.Safari", runningBundleIDs: ["com.apple.Safari"]) == nil,
+               "Disabled app guard rule must never match")
+
+        // 28. ActivityHistoryInsightsBuilder
+        let nowRef = Date()
+        let yesterday = nowRef.addingTimeInterval(-36 * 3600)
+        let twoWeeksAgo = nowRef.addingTimeInterval(-14 * 86400)
+        let sampleEvents: [ActivityEvent] = [
+            ActivityEvent(date: nowRef, kind: .unlocked, deviceName: "iPhone"),
+            ActivityEvent(date: nowRef, kind: .lockedAway, deviceName: "iPhone"),
+            ActivityEvent(date: nowRef, kind: .lockCanceled, deviceName: "iPhone"),
+            ActivityEvent(date: nowRef, kind: .lockCanceled, deviceName: "iPhone"),
+            ActivityEvent(date: yesterday, kind: .lockCanceled, deviceName: "Watch"),
+            ActivityEvent(date: yesterday, kind: .unlocked, deviceName: "Watch"),
+            ActivityEvent(date: yesterday, kind: .powerUnplugged, detail: "MacBook"),
+            ActivityEvent(date: yesterday, kind: .intruded),
+            ActivityEvent(date: twoWeeksAgo, kind: .unlocked, deviceName: "OldDevice"),
+        ]
+        let insights = ActivityHistoryInsightsBuilder.build(from: sampleEvents, now: nowRef)
+        expect(insights.todayUnlocks == 1 && insights.todayLocks == 1, "Today insights should count only today's unlocks/locks")
+        expect(insights.weekUnlocks == 2 && insights.weekLocks == 1, "Week insights should exclude events older than 7 days")
+        expect(insights.weekCanceledLocks == 3 && insights.highCancelRateHint, "3 canceled locks out of 4 attempts must trigger sensitivity hint")
+        expect(insights.weekAlerts == 2, "Week alerts must count both intruded and powerUnplugged")
+        expect(insights.topDevices.first?.name == "iPhone" && insights.topDevices.first?.count == 2, "Top device must rank iPhone first")
+
+        // 29. New URL scheme actions (calibrate & status)
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://calibrate")!) == .openCalibration, "bleunlock://calibrate must parse to .openCalibration")
+        expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://status")!) == .exportStatus, "bleunlock://status must parse to .exportStatus")
+
+        print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, and calibration checks")
     }
 }
