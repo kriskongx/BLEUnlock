@@ -6,6 +6,12 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     case togglePopover = "hotkey_toggle_popover"
     case openSettings = "hotkey_open_settings"
     case togglePauseAutoLock = "hotkey_toggle_pause"
+    case togglePassiveMode = "hotkey_toggle_passive_mode"
+    case rescanDevices = "hotkey_rescan_devices"
+    case openLogs = "hotkey_open_logs"
+    case openActivityHistory = "hotkey_open_activity_history"
+    case openScriptsManager = "hotkey_open_scripts"
+    case openNotificationsManager = "hotkey_open_notifications"
 
     var id: String { rawValue }
 
@@ -15,6 +21,12 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
         case .togglePopover: return 2
         case .openSettings: return 3
         case .togglePauseAutoLock: return 4
+        case .openLogs: return 5
+        case .openActivityHistory: return 6
+        case .openScriptsManager: return 7
+        case .openNotificationsManager: return 8
+        case .togglePassiveMode: return 12
+        case .rescanDevices: return 13
         }
     }
 

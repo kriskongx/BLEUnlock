@@ -1,0 +1,711 @@
+import Cocoa
+import Security
+
+extension AppDelegate {
+    // MARK: - Configuration Backup (JSON Export / Import, excludes Keychain password)
+
+    func buildBackupConfig(excludeSensitiveTokens: Bool = false) -> BLEUnlockBackupConfig {
+        var shortcutsMap: [String: Data] = [:]
+        for action in HotKeyAction.allCases {
+            if let data = prefs.data(forKey: action.rawValue) {
+                shortcutsMap[action.rawValue] = data
+            }
+        }
+        let channelsToExport = excludeSensitiveTokens
+            ? eventNotificationChannels().map { $0.redactedForBackup() }
+            : eventNotificationChannels()
+        let scriptsToExport = excludeSensitiveTokens
+            ? customScripts().map { item -> CustomScriptItem in
+                var copy = item
+                copy.customEnv = ""
+                return copy
+            }
+            : customScripts()
+        return BLEUnlockBackupConfig(
+            unlockRSSI: ble.unlockRSSI,
+            lockRSSI: ble.lockRSSI,
+            unlockDeviceLogic: String(ble.unlockDeviceLogic.rawValue),
+            lockDeviceLogic: String(ble.lockDeviceLogic.rawValue),
+            lockDelay: Int(ble.proximityTimeout),
+            signalTimeout: Int(ble.signalTimeout),
+            lockOnSignalLoss: ble.lockOnSignalLoss,
+            thresholdRSSI: ble.thresholdRSSI,
+            passiveMode: prefs.bool(forKey: "passiveMode"),
+            preventLockWhileActive: prefs.bool(forKey: "preventLockWhileActive"),
+            preventLockDuringPresentation: prefs.bool(forKey: preventLockDuringPresentationKey),
+            ignoredAssertionProcesses: ignoredAssertionProcesses(),
+            preventLockDuringCall: isPreventLockDuringCallEnabled(),
+            showPreLockCountdown: isPreLockCountdownEnabled(),
+            preLockCountdownSeconds: preLockCountdownSeconds(),
+            preLockSnoozeSeconds: preLockSnoozeSeconds(),
+            manualLockGraceSeconds: manualLockGraceSeconds(),
+            wakeOnProximity: prefs.bool(forKey: "wakeOnProximity"),
+            wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
+            triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
+            pauseNowPlaying: prefs.bool(forKey: "pauseItunes"),
+            muteAudioOnLock: isMuteAudioOnLockEnabled(),
+            useScreensaver: prefs.bool(forKey: "screensaver"),
+            sleepDisplay: prefs.bool(forKey: "sleepDisplay"),
+            trustedWiFiSSIDs: trustedWiFiSSIDs(),
+            autoLockSchedule: autoLockSchedule(),
+            customScriptEnabled: isCustomScriptEnabled(),
+            customScriptsData: try? JSONEncoder().encode(scriptsToExport),
+            notifyOnScriptFailure: isNotifyOnScriptFailureEnabled(),
+            eventNotificationsEnabled: isEventNotificationsEnabled(),
+            eventNotificationChannelsData: try? JSONEncoder().encode(channelsToExport),
+            notificationQuietHours: notificationQuietHours(),
+            notificationTemplate: notificationTemplate(),
+            intrudedOnlyWhenAway: isIntrudedOnlyWhenAwayEnabled(),
+            wifiProfilesData: try? JSONEncoder().encode(wifiProfiles()),
+            appLockGuardRulesData: try? JSONEncoder().encode(appLockGuardRules()),
+            intruderSnapshotEnabled: isIntruderSnapshotEnabled(),
+            intruderSnapshotSendToNotifications: isIntruderSnapshotSendToNotificationsEnabled(),
+            powerUnplugAlertEnabled: isPowerUnplugAlertEnabled(),
+            externalStatusExportEnabled: isExternalStatusExportEnabled(),
+            sanitizedSensitiveTokens: excludeSensitiveTokens,
+            defaultPausePreset: defaultPausePreset().rawValue,
+            menuBarDisplayStyle: menuBarDisplayStyle().rawValue,
+            showInDock: prefs.bool(forKey: "showInDock"),
+            autoCheckUpdates: automaticUpdateChecksEnabled(),
+            topQuickActionsData: try? JSONEncoder().encode(loadQuickActions()),
+            deviceAliases: loadDeviceAliases(),
+            deviceRSSIOffsets: loadDeviceRSSIOffsets(),
+            deviceRoles: loadDeviceRoles(),
+            shortcutsData: shortcutsMap
+        )
+    }
+
+    func applyBackupConfig(_ cfg: BLEUnlockBackupConfig) {
+        suppressAutoBackupScheduling = true
+        defer { suppressAutoBackupScheduling = false }
+
+        setUnlockRSSIValue(cfg.unlockRSSI)
+        setLockRSSIValue(cfg.lockRSSI)
+        if let raw = Int(cfg.unlockDeviceLogic), let logic = UnlockDeviceLogic(rawValue: raw) {
+            setUnlockDeviceLogicValue(logic)
+        }
+        if let raw = Int(cfg.lockDeviceLogic), let logic = LockDeviceLogic(rawValue: raw) {
+            setLockDeviceLogicValue(logic)
+        }
+        setLockDelayValue(cfg.lockDelay)
+        if cfg.lockOnSignalLoss {
+            setSignalTimeoutValue(cfg.signalTimeout)
+        } else {
+            setSignalLossLockingDisabled()
+        }
+        setThresholdRSSIValue(cfg.thresholdRSSI)
+        setPassiveModeValue(cfg.passiveMode)
+
+        setPreventLockWhileActiveValue(cfg.preventLockWhileActive)
+        setPreventLockDuringPresentation(cfg.preventLockDuringPresentation)
+        ignoredAssertionProcessesCache = cfg.ignoredAssertionProcesses
+        prefs.set(cfg.ignoredAssertionProcesses, forKey: ignoredAssertionProcessesKey)
+        setPreventLockDuringCall(cfg.preventLockDuringCall)
+        setPreLockCountdownEnabled(cfg.showPreLockCountdown)
+        setPreLockCountdownSeconds(cfg.preLockCountdownSeconds)
+        setPreLockSnoozeSeconds(cfg.preLockSnoozeSeconds)
+        setManualLockGraceSeconds(cfg.manualLockGraceSeconds)
+        setWakeOnProximityValue(cfg.wakeOnProximity)
+        setWakeWithoutUnlockingValue(cfg.wakeWithoutUnlocking)
+        setTriggerWatchUnlockValue(cfg.triggerWatchUnlock)
+        setPauseNowPlayingValue(cfg.pauseNowPlaying)
+        setMuteAudioOnLock(cfg.muteAudioOnLock)
+        setUseScreensaverValue(cfg.useScreensaver)
+        setSleepDisplayValue(cfg.sleepDisplay)
+
+        trustedWiFiCache = cfg.trustedWiFiSSIDs
+        prefs.set(cfg.trustedWiFiSSIDs, forKey: trustedWiFiSSIDsKey)
+        setAutoLockSchedule(cfg.autoLockSchedule)
+
+        setCustomScriptEnabled(cfg.customScriptEnabled)
+        if let data = cfg.customScriptsData,
+           let items = try? JSONDecoder().decode([CustomScriptItem].self, from: data) {
+            saveCustomScripts(items)
+        }
+        if let notifyFail = cfg.notifyOnScriptFailure {
+            setNotifyOnScriptFailureEnabled(notifyFail)
+        }
+        if let notifEnabled = cfg.eventNotificationsEnabled {
+            setEventNotificationsEnabled(notifEnabled)
+        }
+        if let data = cfg.eventNotificationChannelsData,
+           let channels = try? JSONDecoder().decode([EventNotificationChannel].self, from: data) {
+            saveEventNotificationChannels(channels)
+        }
+        if let qh = cfg.notificationQuietHours {
+            setNotificationQuietHours(qh)
+        }
+        if let tpl = cfg.notificationTemplate {
+            setNotificationTemplate(tpl)
+        }
+        if let intrudedAway = cfg.intrudedOnlyWhenAway {
+            setIntrudedOnlyWhenAwayEnabled(intrudedAway)
+        }
+        if let data = cfg.wifiProfilesData,
+           let profiles = try? JSONDecoder().decode([WiFiProfile].self, from: data) {
+            saveWiFiProfiles(profiles)
+        }
+        if let data = cfg.appLockGuardRulesData,
+           let rules = try? JSONDecoder().decode([AppLockGuardRule].self, from: data) {
+            saveAppLockGuardRules(rules)
+        }
+        if let snap = cfg.intruderSnapshotEnabled {
+            setIntruderSnapshotEnabled(snap)
+        }
+        if let snapPush = cfg.intruderSnapshotSendToNotifications {
+            setIntruderSnapshotSendToNotificationsEnabled(snapPush)
+        }
+        if let unplug = cfg.powerUnplugAlertEnabled {
+            setPowerUnplugAlertEnabled(unplug)
+        }
+        if let extStatus = cfg.externalStatusExportEnabled {
+            setExternalStatusExportEnabled(extStatus)
+        }
+        if let preset = PausePreset(rawValue: cfg.defaultPausePreset) {
+            setDefaultPausePreset(preset)
+        }
+        if let style = MenuBarDisplayStyle(rawValue: cfg.menuBarDisplayStyle) {
+            setMenuBarDisplayStyle(style)
+        }
+        setShowInDockValue(cfg.showInDock)
+        setAutomaticUpdateChecksValue(cfg.autoCheckUpdates)
+        if let data = cfg.topQuickActionsData,
+           let actions = try? JSONDecoder().decode([QuickActionConfig].self, from: data) {
+            saveQuickActions(actions)
+        }
+
+        deviceAliasesCache = cfg.deviceAliases
+        prefs.set(cfg.deviceAliases, forKey: deviceAliasesKey)
+        deviceRSSIOffsetsCache = cfg.deviceRSSIOffsets
+        prefs.set(cfg.deviceRSSIOffsets, forKey: deviceRSSIOffsetsKey)
+        deviceRolesCache = cfg.deviceRoles
+        prefs.set(cfg.deviceRoles, forKey: deviceRolesKey)
+
+        for action in HotKeyAction.allCases {
+            if let data = cfg.shortcutsData[action.rawValue],
+               let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) {
+                hotKeyManager.setCombo(combo, for: action)
+            } else {
+                hotKeyManager.setCombo(nil, for: action)
+            }
+        }
+        ble.recheckProximityAfterThresholdChange()
+        updateStatusBarAppearance()
+        notifyModernUI()
+        AppLogger.shared.log(.system, "已成功导入配置备份")
+    }
+
+    func resetToFactoryDefaults(clearKeychain: Bool) {
+        suppressAutoBackupScheduling = true
+        defer { suppressAutoBackupScheduling = false }
+
+        webDAVAutoBackupWorkItem?.cancel()
+        webDAVAutoBackupWorkItem = nil
+        stopAllRunningScripts()
+        cancelPreLockCountdownIfNeeded()
+        cancelAutomaticLockChecks()
+        if autoLockPaused {
+            resumeAutoLock()
+        }
+        restoreAudioMuteIfNeeded()
+
+        for action in HotKeyAction.allCases {
+            hotKeyManager.setCombo(nil, for: action)
+        }
+        hotKeyManager.unregisterAll()
+
+        if let domain = Bundle.main.bundleIdentifier {
+            prefs.removePersistentDomain(forName: domain)
+            prefs.synchronize()
+        }
+
+        // Clear all in-memory caches and transient states
+        deviceAliasesCache = nil
+        deviceCachedNamesCache = nil
+        deviceRSSIOffsetsCache = nil
+        deviceRolesCache = nil
+        ignoredAssertionProcessesCache = nil
+        autoLockScheduleCache = nil
+        trustedWiFiCache = nil
+        customScriptsCache = nil
+        eventNotificationChannelsCache = nil
+        notificationQuietHoursCache = nil
+        notificationTemplateCache = nil
+        wifiProfilesCache = nil
+        appLockGuardRulesCache = nil
+        lastExportedExternalStatus = nil
+        intruderSnapshotCountCache = nil
+        activeWiFiProfileID = nil
+        activeWiFiProfileName = nil
+        activeWiFiProfileSnapshot = nil
+        manualProfileOverrideID = nil
+        suppressedAutoProfileSSID = nil
+        autoLockPausedByWiFiProfile = false
+        wifiProfileTimer?.invalidate()
+        wifiProfileTimer = nil
+        quickActionsCache = nil
+        notificationLastStatuses.removeAll()
+        scriptLastTriggerUptime.removeAll()
+        rssiHistory.prune(keeping: [])
+        preLockSnoozeUntil = 0
+        manualLockGraceUntil = 0
+        lastWatchUnlockTriggerAt = 0
+        lastRSSI = nil
+
+        // Reset BLE engine parameters & monitored device list to factory defaults
+        ble.unlockRSSI = -50
+        ble.lockRSSI = -60
+        ble.unlockDeviceLogic = .anyClose
+        ble.lockDeviceLogic = .allAway
+        ble.proximityTimeout = 5
+        ble.signalTimeout = 60
+        ble.lockOnSignalLoss = true
+        ble.thresholdRSSI = -70
+        monitorDevices(uuids: Set<UUID>())
+
+        clearActivityHistory()
+        clearScriptExecutionHistory()
+        clearNotificationDeliveryHistory()
+        clearPendingUpdate()
+        setLaunchAtLoginValue(false)
+
+        if clearKeychain {
+            deleteStoredPassword()
+            deleteWebDAVPassword()
+            deleteBackupEncryptionPassphrase()
+        }
+
+        if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+            ui.closeSecondaryConfigWindows()
+            ui.showStatusToast(
+                symbol: "arrow.counterclockwise.circle.fill",
+                isGreen: true,
+                title: t("ui_factory_reset_done_title"),
+                subtitle: clearKeychain ? t("ui_factory_reset_done_with_keychain") : t("ui_factory_reset_done_subtitle")
+            )
+        }
+
+        applyDockIconVisibility()
+        updateStatusBarAppearance()
+        refreshSettingsMenus()
+        notifyModernUI()
+        AppLogger.shared.log(.system, "已恢复出厂默认设置（clearKeychain=\(clearKeychain)）")
+    }
+
+    private func encodeBackupPayload(encrypt: Bool, passphrase: String?, excludeSensitiveTokens: Bool) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let rawJSON = try encoder.encode(buildBackupConfig(excludeSensitiveTokens: excludeSensitiveTokens))
+        if encrypt {
+            let effectivePass = (passphrase?.isEmpty == false ? passphrase : fetchBackupEncryptionPassphrase()) ?? ""
+            return try BackupCrypto.encrypt(rawJSON, passphrase: effectivePass)
+        }
+        return rawJSON
+    }
+
+    func decodeBackupPayload(_ data: Data, passphrase: String?) throws -> BLEUnlockBackupConfig {
+        let jsonData: Data
+        if BackupCrypto.isEncryptedEnvelope(data) {
+            let effectivePass = (passphrase?.isEmpty == false ? passphrase : fetchBackupEncryptionPassphrase()) ?? ""
+            jsonData = try BackupCrypto.decrypt(data, passphrase: effectivePass)
+        } else {
+            jsonData = data
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(BLEUnlockBackupConfig.self, from: jsonData)
+    }
+
+    private func promptPassphraseModal(title: String, message: String) -> String? {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.placeholderString = t("ui_backup_crypto_pass_placeholder")
+        alert.accessoryView = input
+        alert.addButton(withTitle: t("ok"))
+        alert.addButton(withTitle: t("cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = input
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return input.stringValue
+    }
+
+    func exportConfigurationJSON() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "BLEUnlock-config.json"
+        panel.title = t("ui_export_config")
+
+        let accessory = NSStackView()
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 6
+        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+
+        let excludeTokensBox = NSButton(checkboxWithTitle: t("ui_webdav_exclude_tokens"), target: nil, action: nil)
+        excludeTokensBox.state = .off
+        accessory.addArrangedSubview(excludeTokensBox)
+
+        let hasCryptoPass = hasBackupEncryptionPassphrase()
+        let encryptBox = NSButton(checkboxWithTitle: t("ui_webdav_encrypt_backup"), target: nil, action: nil)
+        encryptBox.state = .off
+        if hasCryptoPass {
+            accessory.addArrangedSubview(encryptBox)
+        }
+        accessory.frame = NSRect(x: 0, y: 0, width: 320, height: hasCryptoPass ? 56 : 32)
+        panel.accessoryView = accessory
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try encodeBackupPayload(
+                encrypt: hasCryptoPass && encryptBox.state == .on,
+                passphrase: nil,
+                excludeSensitiveTokens: excludeTokensBox.state == .on
+            )
+            try data.write(to: url, options: .atomic)
+            AppLogger.shared.log(.system, "已导出配置备份：\(url.lastPathComponent)")
+            infoModal(t("ui_export_config_ok"))
+        } catch {
+            errorModal(t("ui_export_failed"), info: error.localizedDescription)
+        }
+    }
+
+    func importConfigurationJSON() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = t("ui_import_config")
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let config: BLEUnlockBackupConfig
+            if BackupCrypto.isEncryptedEnvelope(data) {
+                if let storedPass = fetchBackupEncryptionPassphrase(),
+                   let decoded = try? decodeBackupPayload(data, passphrase: storedPass) {
+                    config = decoded
+                } else {
+                    guard let entered = promptPassphraseModal(
+                        title: t("ui_backup_decrypt_prompt_title"),
+                        message: t("ui_backup_decrypt_prompt_msg")
+                    ) else { return }
+                    config = try decodeBackupPayload(data, passphrase: entered)
+                }
+            } else {
+                config = try decodeBackupPayload(data, passphrase: nil)
+            }
+            let diffs = BackupDiffBuilder.diff(current: buildBackupConfig(), incoming: config)
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openBackupDiffConfirmDialog(
+                    sourceLabel: url.lastPathComponent,
+                    diffs: diffs,
+                    onConfirm: { [weak self] in
+                        self?.applyBackupConfig(config)
+                        ui.showStatusToast(
+                            symbol: "checkmark.circle.fill",
+                            isGreen: true,
+                            title: t("ui_import_config_ok"),
+                            subtitle: url.lastPathComponent
+                        )
+                    }
+                )
+            } else {
+                applyBackupConfig(config)
+                infoModal(t("ui_import_config_ok"))
+            }
+        } catch {
+            errorModal(t("ui_import_failed"), info: error.localizedDescription)
+        }
+    }
+
+    // MARK: - WebDAV Cloud Backup & Keychain Credentials
+
+    private func backupCryptoKeychainQuery() -> [String: Any] {
+        [
+            String(kSecClass): kSecClassGenericPassword,
+            String(kSecAttrAccount): NSUserName(),
+            String(kSecAttrService): currentKeychainServiceIdentifier() + ".backupCrypto",
+        ]
+    }
+
+    func hasBackupEncryptionPassphrase() -> Bool {
+        var query = backupCryptoKeychainQuery()
+        query[String(kSecReturnAttributes)] = kCFBooleanTrue!
+        query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    func fetchBackupEncryptionPassphrase() -> String? {
+        var query = backupCryptoKeychainQuery()
+        query[String(kSecReturnData)] = kCFBooleanTrue!
+        query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func storeBackupEncryptionPassphrase(_ passphrase: String) {
+        let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
+        SecItemDelete(backupCryptoKeychainQuery() as CFDictionary)
+        var query = backupCryptoKeychainQuery()
+        query[String(kSecAttrLabel)] = "BLEUnlock Backup Passphrase"
+        query[String(kSecAttrAccessible)] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        query[String(kSecValueData)] = data
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    func deleteBackupEncryptionPassphrase() {
+        SecItemDelete(backupCryptoKeychainQuery() as CFDictionary)
+    }
+
+    func scheduleWebDAVAutoBackupIfNeeded() {
+        guard !suppressAutoBackupScheduling else { return }
+        let cfg = webDAVConfig()
+        guard cfg.autoBackupEnabled, !cfg.serverURL.isEmpty else { return }
+        webDAVAutoBackupWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            let latestCfg = self.webDAVConfig()
+            guard latestCfg.autoBackupEnabled, !latestCfg.serverURL.isEmpty else { return }
+            self.uploadBackupToWebDAV(config: latestCfg, passwordInput: "", passphraseInput: "") { result in
+                if case .failure(let err) = result {
+                    AppLogger.shared.log(.system, "WebDAV 自动备份失败：\(err.localizedDescription)")
+                } else {
+                    AppLogger.shared.log(.system, "WebDAV 自动备份完成")
+                }
+            }
+        }
+        webDAVAutoBackupWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: work)
+    }
+
+    private func webDAVKeychainServiceIdentifier() -> String {
+        currentKeychainServiceIdentifier() + ".webdav"
+    }
+
+    private func webDAVKeychainQuery() -> [String: Any] {
+        [
+            String(kSecClass): kSecClassGenericPassword,
+            String(kSecAttrAccount): NSUserName(),
+            String(kSecAttrService): webDAVKeychainServiceIdentifier(),
+        ]
+    }
+
+    func hasWebDAVPassword() -> Bool {
+        var query = webDAVKeychainQuery()
+        query[String(kSecReturnAttributes)] = kCFBooleanTrue!
+        query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    func fetchWebDAVPassword() -> String? {
+        var query = webDAVKeychainQuery()
+        query[String(kSecReturnData)] = kCFBooleanTrue!
+        query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func storeWebDAVPassword(_ password: String) {
+        guard let data = password.data(using: .utf8) else { return }
+        SecItemDelete(webDAVKeychainQuery() as CFDictionary)
+        var query = webDAVKeychainQuery()
+        query[String(kSecAttrLabel)] = "BLEUnlock WebDAV"
+        query[String(kSecAttrAccessible)] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        query[String(kSecValueData)] = data
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    func deleteWebDAVPassword() {
+        SecItemDelete(webDAVKeychainQuery() as CFDictionary)
+    }
+
+    func webDAVConfig() -> WebDAVConfig {
+        if let data = prefs.data(forKey: webDAVConfigKey),
+           let decoded = try? JSONDecoder().decode(WebDAVConfig.self, from: data) {
+            return decoded
+        }
+        return .defaultConfig
+    }
+
+    func saveWebDAVConfig(_ config: WebDAVConfig) {
+        if let data = try? JSONEncoder().encode(config) {
+            prefs.set(data, forKey: webDAVConfigKey)
+        }
+        notifyModernUI()
+    }
+
+    private func resolveAndPersistWebDAVCredentials(config: WebDAVConfig, passwordInput: String) -> (WebDAVConfig, String)? {
+        var clean = config
+        clean.serverURL = config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.username = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.remoteFileName = config.normalizedFileName
+        saveWebDAVConfig(clean)
+
+        if !passwordInput.isEmpty {
+            storeWebDAVPassword(passwordInput)
+            return (clean, passwordInput)
+        }
+        if let stored = fetchWebDAVPassword() {
+            return (clean, stored)
+        }
+        return (clean, "")
+    }
+
+    func testWebDAVConnection(config: WebDAVConfig, passwordInput: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard let (clean, password) = resolveAndPersistWebDAVCredentials(config: config, passwordInput: passwordInput) else {
+            completion(.failure(WebDAVClientError.missingCredentials))
+            return
+        }
+        WebDAVClient.testConnection(config: clean, password: password) { result in
+            switch result {
+            case .success:
+                AppLogger.shared.log(.system, "WebDAV 连接测试成功（\(clean.serverURL)）")
+                completion(.success(()))
+            case .failure(let err):
+                AppLogger.shared.log(.system, "WebDAV 连接测试失败：\(err.localizedDescription)")
+                completion(.failure(err))
+            }
+        }
+    }
+
+    func uploadBackupToWebDAV(
+        config: WebDAVConfig,
+        passwordInput: String,
+        passphraseInput: String = "",
+        completion: @escaping (Result<WebDAVConfig, Error>) -> Void
+    ) {
+        guard let (clean, password) = resolveAndPersistWebDAVCredentials(config: config, passwordInput: passwordInput) else {
+            completion(.failure(WebDAVClientError.missingCredentials))
+            return
+        }
+        let trimmedPass = passphraseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPass.isEmpty {
+            storeBackupEncryptionPassphrase(trimmedPass)
+        }
+        let data: Data
+        do {
+            data = try encodeBackupPayload(
+                encrypt: clean.encryptBackup,
+                passphrase: trimmedPass.isEmpty ? nil : trimmedPass,
+                excludeSensitiveTokens: clean.excludeSensitiveTokens
+            )
+        } catch {
+            completion(.failure(error))
+            return
+        }
+
+        WebDAVClient.upload(data: data, fileNameOverride: nil, config: clean, password: password) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                var updated = clean
+                updated.lastSyncAt = Date()
+                updated.lastSyncSummary = t("ui_webdav_upload_ok")
+                self.saveWebDAVConfig(updated)
+                AppLogger.shared.log(.system, "WebDAV 配置备份上传成功：\(clean.normalizedFileName)")
+
+                // Upload timestamped snapshot & prune older versions if enabled
+                if clean.keepVersionsCount > 0 {
+                    let baseName = clean.resolvedFileURL()?.lastPathComponent ?? clean.normalizedFileName
+                    let snapName = WebDAVClient.snapshotFileName(baseFileName: baseName)
+                    WebDAVClient.upload(data: data, fileNameOverride: snapName, config: clean, password: password) { snapResult in
+                        if case .success = snapResult {
+                            WebDAVClient.listVersions(config: clean, password: password) { listResult in
+                                if case .success(let items) = listResult {
+                                    let oldSnapshots = items.filter { !$0.isLatest }
+                                    if oldSnapshots.count > clean.keepVersionsCount {
+                                        for obsolete in oldSnapshots.dropFirst(clean.keepVersionsCount) {
+                                            WebDAVClient.delete(fileName: obsolete.fileName, config: clean, password: password) { _ in }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                completion(.success(updated))
+            case .failure(let err):
+                AppLogger.shared.log(.system, "WebDAV 配置备份上传失败：\(err.localizedDescription)")
+                completion(.failure(err))
+            }
+        }
+    }
+
+    func listWebDAVBackupVersions(
+        config: WebDAVConfig,
+        passwordInput: String,
+        completion: @escaping (Result<[WebDAVVersionItem], Error>) -> Void
+    ) {
+        guard let (clean, password) = resolveAndPersistWebDAVCredentials(config: config, passwordInput: passwordInput) else {
+            completion(.failure(WebDAVClientError.missingCredentials))
+            return
+        }
+        WebDAVClient.listVersions(config: clean, password: password) { result in
+            switch result {
+            case .success(let items):
+                completion(.success(items))
+            case .failure(let err):
+                completion(.failure(err))
+            }
+        }
+    }
+
+    func fetchWebDAVBackupForPreview(
+        config: WebDAVConfig,
+        passwordInput: String,
+        passphraseInput: String = "",
+        fileNameOverride: String? = nil,
+        completion: @escaping (Result<(backup: BLEUnlockBackupConfig, diffs: [BackupDiffItem], cleanConfig: WebDAVConfig), Error>) -> Void
+    ) {
+        guard let (clean, password) = resolveAndPersistWebDAVCredentials(config: config, passwordInput: passwordInput) else {
+            completion(.failure(WebDAVClientError.missingCredentials))
+            return
+        }
+        let trimmedPass = passphraseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPass.isEmpty {
+            storeBackupEncryptionPassphrase(trimmedPass)
+        }
+        WebDAVClient.download(fileNameOverride: fileNameOverride, config: clean, password: password) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let data):
+                do {
+                    let backup = try self.decodeBackupPayload(data, passphrase: trimmedPass.isEmpty ? nil : trimmedPass)
+                    let diffs = BackupDiffBuilder.diff(current: self.buildBackupConfig(), incoming: backup)
+                    completion(.success((backup: backup, diffs: diffs, cleanConfig: clean)))
+                } catch {
+                    AppLogger.shared.log(.system, "WebDAV 配置解析失败：\(error.localizedDescription)")
+                    completion(.failure(error))
+                }
+            case .failure(let err):
+                AppLogger.shared.log(.system, "WebDAV 配置下载失败：\(err.localizedDescription)")
+                completion(.failure(err))
+            }
+        }
+    }
+
+    func commitWebDAVRestore(backup: BLEUnlockBackupConfig, cleanConfig: WebDAVConfig, fileName: String) -> WebDAVConfig {
+        applyBackupConfig(backup)
+        var updated = cleanConfig
+        updated.lastSyncAt = Date()
+        updated.lastSyncSummary = t("ui_webdav_restore_ok")
+        saveWebDAVConfig(updated)
+        AppLogger.shared.log(.system, "WebDAV 配置恢复成功：\(fileName)")
+        return updated
+    }
+}

@@ -1,0 +1,338 @@
+import Cocoa
+import CoreLocation
+import CoreWLAN
+
+extension AppDelegate {
+    // MARK: - Trusted Wi-Fi SSIDs
+
+    func trustedWiFiSSIDs() -> [String] {
+        if let cached = trustedWiFiCache { return cached }
+        let list = prefs.stringArray(forKey: trustedWiFiSSIDsKey) ?? []
+        trustedWiFiCache = list
+        return list
+    }
+
+    func addTrustedWiFi(_ ssid: String) {
+        let trimmed = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = trustedWiFiSSIDs()
+        if !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            list.append(trimmed)
+            trustedWiFiCache = list
+            prefs.set(list, forKey: trustedWiFiSSIDsKey)
+            scheduleWebDAVAutoBackupIfNeeded()
+            notifyModernUI()
+        }
+    }
+
+    func removeTrustedWiFi(_ ssid: String) {
+        var list = trustedWiFiSSIDs()
+        list.removeAll { $0 == ssid }
+        trustedWiFiCache = list
+        prefs.set(list, forKey: trustedWiFiSSIDsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func toggleTrustedWiFi(_ ssid: String) {
+        let list = trustedWiFiSSIDs()
+        if let existing = list.first(where: { $0.caseInsensitiveCompare(ssid) == .orderedSame }) {
+            removeTrustedWiFi(existing)
+        } else {
+            addTrustedWiFi(ssid)
+        }
+    }
+
+    func currentWiFiSSID() -> String? {
+        guard let ssid = CWWiFiClient.shared().interface()?.ssid(), !ssid.isEmpty else {
+            return nil
+        }
+        return ssid
+    }
+
+    func isLocationAuthorizedForWiFi() -> Bool {
+        if #available(macOS 11.0, *) {
+            let status = CLLocationManager().authorizationStatus
+            return status == .authorizedAlways || status == .authorized
+        }
+        let status = CLLocationManager.authorizationStatus()
+        return status == .authorizedAlways || status == .authorized
+    }
+
+    func requestLocationPermissionForWiFi() {
+        if wifiLocationManager == nil {
+            wifiLocationManager = CLLocationManager()
+        }
+        if #available(macOS 10.15, *) {
+            wifiLocationManager?.requestWhenInUseAuthorization()
+        }
+        wifiLocationManager?.startUpdatingLocation()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.wifiLocationManager?.stopUpdatingLocation()
+            self?.notifyModernUI()
+        }
+    }
+
+    func loadKnownWiFiSSIDs(completion: @escaping ([String]) -> Void) {
+        let ifName = CWWiFiClient.shared().interface()?.interfaceName ?? "en0"
+        let current = currentWiFiSSID()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var results: [String] = []
+            if let c = current, !c.isEmpty {
+                results.append(c)
+            }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+            process.arguments = ["-listpreferredwirelessnetworks", ifName]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            let readHandle = pipe.fileHandleForReading
+            let writeHandle = pipe.fileHandleForWriting
+            defer { readHandle.closeFile() }
+            do {
+                try process.run()
+                writeHandle.closeFile()
+                let data = readHandle.readDataToEndOfFile()
+                process.waitUntilExit()
+                if let output = String(data: data, encoding: .utf8) {
+                    let lines = output.components(separatedBy: .newlines)
+                    for line in lines.dropFirst() {
+                        let ssid = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !ssid.isEmpty else { continue }
+                        if !results.contains(where: { $0.caseInsensitiveCompare(ssid) == .orderedSame }) {
+                            results.append(ssid)
+                        }
+                    }
+                }
+            } catch {
+                writeHandle.closeFile()
+            }
+            DispatchQueue.main.async {
+                completion(results)
+            }
+        }
+    }
+
+    func activeTrustedWiFiSSID() -> String? {
+        let trusted = trustedWiFiSSIDs()
+        guard !trusted.isEmpty, let current = currentWiFiSSID() else { return nil }
+        return trusted.first { $0.caseInsensitiveCompare(current) == .orderedSame }
+    }
+
+    // MARK: - Smart Intruded Alert Guard & Wi-Fi Context Profiles
+
+    func isIntrudedOnlyWhenAwayEnabled() -> Bool {
+        if prefs.object(forKey: intrudedOnlyWhenAwayKey) == nil {
+            return true
+        }
+        return prefs.bool(forKey: intrudedOnlyWhenAwayKey)
+    }
+
+    func setIntrudedOnlyWhenAwayEnabled(_ enabled: Bool) {
+        prefs.set(enabled, forKey: intrudedOnlyWhenAwayKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func wifiProfiles() -> [WiFiProfile] {
+        if let cached = wifiProfilesCache { return cached }
+        if let data = prefs.data(forKey: wifiProfilesKey),
+           let decoded = try? JSONDecoder().decode([WiFiProfile].self, from: data) {
+            wifiProfilesCache = decoded
+            return decoded
+        }
+        wifiProfilesCache = []
+        return []
+    }
+
+    func saveWiFiProfiles(_ profiles: [WiFiProfile]) {
+        wifiProfilesCache = profiles
+        if let data = try? JSONEncoder().encode(profiles) {
+            prefs.set(data, forKey: wifiProfilesKey)
+        }
+        updateWiFiProfileMonitorTimer()
+        evaluateActiveWiFiProfile(showToast: false)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func upsertWiFiProfile(_ profile: WiFiProfile) {
+        var list = wifiProfiles()
+        if let idx = list.firstIndex(where: { $0.id == profile.id }) {
+            list[idx] = profile
+        } else {
+            list.append(profile)
+        }
+        saveWiFiProfiles(list)
+    }
+
+    func removeWiFiProfile(id: UUID) {
+        if manualProfileOverrideID == id {
+            manualProfileOverrideID = nil
+        }
+        var list = wifiProfiles()
+        list.removeAll { $0.id == id }
+        saveWiFiProfiles(list)
+    }
+
+    func updateWiFiProfileMonitorTimer() {
+        let needsTimer = wifiProfiles().contains(where: { $0.enabled && !$0.ssids.isEmpty })
+        if needsTimer {
+            if wifiProfileTimer == nil {
+                wifiProfileTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+                    self?.evaluateActiveWiFiProfile(showToast: true)
+                }
+            }
+        } else {
+            wifiProfileTimer?.invalidate()
+            wifiProfileTimer = nil
+        }
+    }
+
+    private func loadBaseProfileSnapshot() -> BaseProfileSnapshot? {
+        guard let data = prefs.data(forKey: baseProfileSnapshotKey) else { return nil }
+        return try? JSONDecoder().decode(BaseProfileSnapshot.self, from: data)
+    }
+
+    private func saveBaseProfileSnapshot(_ snapshot: BaseProfileSnapshot?) {
+        if let snapshot = snapshot, let data = try? JSONEncoder().encode(snapshot) {
+            prefs.set(data, forKey: baseProfileSnapshotKey)
+        } else {
+            prefs.removeObject(forKey: baseProfileSnapshotKey)
+        }
+    }
+
+    func activateManualWiFiProfile(name: String?) {
+        guard let name = name, !name.isEmpty else {
+            manualProfileOverrideID = nil
+            suppressedAutoProfileSSID = currentWiFiSSID()
+            if activeWiFiProfileID != nil || loadBaseProfileSnapshot() != nil {
+                restoreBaseProfile(showToast: true)
+            }
+            return
+        }
+        if let match = wifiProfiles().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            suppressedAutoProfileSSID = nil
+            manualProfileOverrideID = match.id
+            applyWiFiProfile(match, showToast: true)
+        }
+    }
+
+    func evaluateActiveWiFiProfile(showToast: Bool = false) {
+        let profiles = wifiProfiles()
+        if let manualID = manualProfileOverrideID,
+           let manual = profiles.first(where: { $0.id == manualID }) {
+            if activeWiFiProfileID != manual.id || activeWiFiProfileSnapshot != manual {
+                applyWiFiProfile(manual, showToast: activeWiFiProfileID != manual.id && showToast)
+            }
+            return
+        }
+
+        let currentSSID = currentWiFiSSID() ?? ""
+        // Clear manual default suppression once user disconnects from or leaves that Wi-Fi
+        if let suppressed = suppressedAutoProfileSSID,
+           suppressed.caseInsensitiveCompare(currentSSID) != .orderedSame {
+            suppressedAutoProfileSSID = nil
+        }
+
+        let matched: WiFiProfile?
+        if let suppressed = suppressedAutoProfileSSID,
+           suppressed.caseInsensitiveCompare(currentSSID) == .orderedSame {
+            matched = nil
+        } else {
+            matched = profiles.first { $0.matches(ssid: currentSSID) }
+        }
+
+        if let profile = matched {
+            let isNewSwitch = activeWiFiProfileID != profile.id
+            if isNewSwitch || activeWiFiProfileSnapshot != profile {
+                applyWiFiProfile(profile, showToast: isNewSwitch && showToast)
+            }
+        } else if activeWiFiProfileID != nil || loadBaseProfileSnapshot() != nil {
+            restoreBaseProfile(showToast: activeWiFiProfileID != nil && showToast)
+        }
+    }
+
+    private func applyWiFiProfile(_ profile: WiFiProfile, showToast: Bool) {
+        if activeWiFiProfileID == nil && loadBaseProfileSnapshot() == nil {
+            let snap = BaseProfileSnapshot(
+                unlockRSSI: ble.unlockRSSI,
+                lockRSSI: ble.lockRSSI,
+                lockDelay: Int(ble.proximityTimeout),
+                wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
+                triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
+                intrudedOnlyWhenAway: isIntrudedOnlyWhenAwayEnabled()
+            )
+            saveBaseProfileSnapshot(snap)
+        }
+
+        suppressAutoBackupScheduling = true
+        defer { suppressAutoBackupScheduling = false }
+
+        activeWiFiProfileID = profile.id
+        activeWiFiProfileName = profile.name
+        activeWiFiProfileSnapshot = profile
+        setUnlockRSSIValue(profile.unlockRSSI)
+        setLockRSSIValue(profile.lockRSSI)
+        setLockDelayValue(profile.lockDelay)
+        if let modeRaw = profile.unlockModeRaw, let mode = ProximityUnlockMode(rawValue: modeRaw) {
+            let flags = mode.flags
+            setWakeWithoutUnlockingValue(flags.wakeWithoutUnlocking)
+            setTriggerWatchUnlockValue(flags.triggerWatchUnlock)
+        }
+        setIntrudedOnlyWhenAwayEnabled(profile.intrudedOnlyWhenAway)
+        if profile.pauseAutoLock {
+            if !autoLockPaused {
+                pauseAutoLock(duration: nil)
+                autoLockPausedByWiFiProfile = true
+            }
+        } else if autoLockPausedByWiFiProfile {
+            autoLockPausedByWiFiProfile = false
+            resumeAutoLock()
+        }
+        AppLogger.shared.log(.system, "已切换 Wi-Fi 情景模式：\(profile.name)（解锁 \(profile.unlockRSSI) / 锁屏 \(profile.lockRSSI) / 延迟 \(profile.lockDelay)s）")
+        if showToast, #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+            ui.showStatusToast(
+                symbol: "wifi.circle.fill",
+                isGreen: true,
+                title: String(format: t("ui_profile_switched_toast"), profile.name),
+                subtitle: profile.pauseAutoLock ? t("ui_profile_paused_hint") : "\(profile.unlockRSSI) / \(profile.lockRSSI) dBm · \(profile.lockDelay)s"
+            )
+        }
+        notifyModernUI()
+    }
+
+    func restoreBaseProfile(showToast: Bool) {
+        suppressAutoBackupScheduling = true
+        defer { suppressAutoBackupScheduling = false }
+
+        let oldName = activeWiFiProfileName ?? ""
+        activeWiFiProfileID = nil
+        activeWiFiProfileName = nil
+        activeWiFiProfileSnapshot = nil
+        if let snap = loadBaseProfileSnapshot() {
+            setUnlockRSSIValue(snap.unlockRSSI)
+            setLockRSSIValue(snap.lockRSSI)
+            setLockDelayValue(snap.lockDelay)
+            setWakeWithoutUnlockingValue(snap.wakeWithoutUnlocking)
+            setTriggerWatchUnlockValue(snap.triggerWatchUnlock)
+            setIntrudedOnlyWhenAwayEnabled(snap.intrudedOnlyWhenAway)
+            saveBaseProfileSnapshot(nil)
+        }
+        if autoLockPausedByWiFiProfile {
+            autoLockPausedByWiFiProfile = false
+            resumeAutoLock()
+        }
+        AppLogger.shared.log(.system, "已退出 Wi-Fi 情景模式（\(oldName.isEmpty ? "历史残留" : oldName)），恢复默认配置")
+        if showToast, #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+            ui.showStatusToast(
+                symbol: "wifi.slash",
+                isGreen: false,
+                title: t("ui_profile_restored_toast"),
+                subtitle: oldName
+            )
+        }
+        notifyModernUI()
+    }
+}

@@ -23,21 +23,43 @@ private let unlockRSSIMenuItemKind = "unlockRSSI"
 private let lockRSSIMenuItemKind = "lockRSSI"
 private let signalLossLockDisabledTag = -1
 private let pauseNowPlayingNoticeShownKey = "pauseNowPlayingNoticeShown"
-private let autoCheckUpdatesKey = "autoCheckUpdates"
+let autoCheckUpdatesKey = "autoCheckUpdates"
 private let legacyBundleIDMigrationKey = "legacyBundleIDMigrationComplete"
-private let deviceAliasesKey = "deviceAliases"
-private let deviceRSSIOffsetsKey = "deviceRSSIOffsets"
-private let trustedWiFiSSIDsKey = "trustedWiFiSSIDs"
-private let preventLockDuringPresentationKey = "preventLockDuringPresentation"
-private let showPreLockCountdownKey = "showPreLockCountdown"
-private let preLockCountdownSecondsKey = "preLockCountdownSeconds"
-private let customScriptEnabledKey = "customScriptEnabled"
-private let customScriptPathKey = "customScriptPath"
-private let customScriptsKey = "customScripts"
-private let showRSSIInMenuBarKey = "showRSSIInMenuBar"
-private let menuBarDisplayStyleKey = "menuBarDisplayStyle"
-private let defaultPausePresetKey = "defaultPausePreset"
-private let topQuickActionsKey = "topQuickActions"
+let deviceAliasesKey = "deviceAliases"
+let deviceCachedNamesKey = "deviceCachedNames"
+let deviceRSSIOffsetsKey = "deviceRSSIOffsets"
+let deviceRolesKey = "deviceRoles"
+let trustedWiFiSSIDsKey = "trustedWiFiSSIDs"
+let preventLockDuringPresentationKey = "preventLockDuringPresentation"
+let ignoredAssertionProcessesKey = "ignoredAssertionProcesses"
+let preventLockDuringCallKey = "preventLockDuringCall"
+let autoLockScheduleKey = "autoLockSchedule"
+let showPreLockCountdownKey = "showPreLockCountdown"
+let preLockCountdownSecondsKey = "preLockCountdownSeconds"
+let preLockSnoozeSecondsKey = "preLockSnoozeSeconds"
+let manualLockGraceSecondsKey = "manualLockGraceSeconds"
+let muteAudioOnLockKey = "muteAudioOnLock"
+let customScriptEnabledKey = "customScriptEnabled"
+let customScriptPathKey = "customScriptPath"
+let customScriptsKey = "customScripts"
+let eventNotificationsEnabledKey = "eventNotificationsEnabled"
+let eventNotificationChannelsKey = "eventNotificationChannels"
+let showRSSIInMenuBarKey = "showRSSIInMenuBar"
+let menuBarDisplayStyleKey = "menuBarDisplayStyle"
+let defaultPausePresetKey = "defaultPausePreset"
+let topQuickActionsKey = "topQuickActions"
+let webDAVConfigKey = "webDAVConfig"
+let notifyOnScriptFailureKey = "notifyOnScriptFailure"
+let notificationQuietHoursKey = "notificationQuietHours"
+let notificationTemplateKey = "notificationTemplate"
+let intrudedOnlyWhenAwayKey = "intrudedOnlyWhenAway"
+let wifiProfilesKey = "wifiProfiles"
+let baseProfileSnapshotKey = "baseProfileSnapshot"
+let appLockGuardRulesKey = "appLockGuardRules"
+let intruderSnapshotEnabledKey = "intruderSnapshotEnabled"
+let intruderSnapshotSendToNotificationsKey = "intruderSnapshotSendToNotifications"
+let powerUnplugAlertEnabledKey = "powerUnplugAlertEnabled"
+let externalStatusExportEnabledKey = "externalStatusExportEnabled"
 
 enum QuickActionItem: String, CaseIterable, Identifiable, Codable {
     case lockNow = "lock"
@@ -134,36 +156,56 @@ struct CustomScriptItem: Codable, Identifiable, Equatable {
     var id: UUID
     var path: String
     var enabled: Bool
+    var triggers: Set<ScriptTriggerEvent>
+    var arguments: String
+    var useLoginShell: Bool
+    var timeoutSeconds: Int
+    var cooldownSeconds: Int
+    var customEnv: String
 
-    init(id: UUID = UUID(), path: String, enabled: Bool = true) {
+    init(
+        id: UUID = UUID(),
+        path: String,
+        enabled: Bool = true,
+        triggers: Set<ScriptTriggerEvent> = ScriptTriggerEvent.allSet,
+        arguments: String = "",
+        useLoginShell: Bool = false,
+        timeoutSeconds: Int = 120,
+        cooldownSeconds: Int = 0,
+        customEnv: String = ""
+    ) {
         self.id = id
         self.path = path
         self.enabled = enabled
+        self.triggers = triggers
+        self.arguments = arguments
+        self.useLoginShell = useLoginShell
+        self.timeoutSeconds = timeoutSeconds
+        self.cooldownSeconds = cooldownSeconds
+        self.customEnv = customEnv
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, path, enabled, triggers, arguments
+        case useLoginShell, timeoutSeconds, cooldownSeconds, customEnv
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        path = try c.decode(String.self, forKey: .path)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        triggers = try c.decodeIfPresent(Set<ScriptTriggerEvent>.self, forKey: .triggers) ?? ScriptTriggerEvent.allSet
+        arguments = try c.decodeIfPresent(String.self, forKey: .arguments) ?? ""
+        useLoginShell = try c.decodeIfPresent(Bool.self, forKey: .useLoginShell) ?? false
+        timeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .timeoutSeconds) ?? 120
+        cooldownSeconds = try c.decodeIfPresent(Int.self, forKey: .cooldownSeconds) ?? 0
+        customEnv = try c.decodeIfPresent(String.self, forKey: .customEnv) ?? ""
     }
 
     var displayName: String {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath).lastPathComponent
     }
-}
-
-enum ActivityEventKind: String {
-    case lockedAway
-    case lockedSignalLost
-    case lockedManual
-    case unlocked
-    case woke
-    case paused
-    case resumed
-    case lockCanceled
-}
-
-struct ActivityEvent: Identifiable, Equatable {
-    let id = UUID()
-    let date: Date
-    let kind: ActivityEventKind
-    let deviceName: String?
-    let rssi: Int?
-    let detail: String?
 }
 
 enum AppLogCategory: String, CaseIterable, Identifiable {
@@ -235,16 +277,19 @@ struct DeviceLockDiagnostic: Identifiable, Equatable {
     let name: String
     let rssi: Int?
     let offset: Int
+    let role: DeviceRole
     let presence: Bool
     let weakSeconds: Double?
     let sampleAge: Double?
     let isWeakEnough: Bool
     let statusText: String
+    let samples: [RSSISamplePoint]
 }
 
 struct LockDiagnosticSnapshot: Equatable {
     let summary: String
     let isBlocked: Bool
+    let blockedAssertionProcess: String?
     let lockEnabled: Bool
     let lockRSSI: Int
     let unlockRSSI: Int
@@ -298,10 +343,10 @@ private func requestNotificationAuthorization() {
     if #available(macOS 10.14, *) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             if let error = error {
-                print("Notification authorization failed: \(error.localizedDescription)")
+                bleDebugLog("Notification authorization failed: \(error.localizedDescription)")
                 return
             }
-            print("Notification authorization granted: \(granted)")
+            bleDebugLog("Notification authorization granted: \(granted)")
         }
     }
 }
@@ -343,7 +388,7 @@ private func enqueueNotification(identifier: String,
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request) { error in
             if let error = error {
-                print("Failed to schedule notification \(identifier): \(error.localizedDescription)")
+                bleDebugLog("Failed to schedule notification \(identifier): \(error.localizedDescription)")
             }
         }
     } else {
@@ -412,6 +457,7 @@ struct DeviceMenuItemView {
     /// Apple Control Center popover + native Settings window controller (macOS 12+).
     var modernUI: AnyObject?
     let hotKeyManager = HotKeyManager()
+    private var editKeyMonitor: Any?
     /// Serial queue for ServiceManagement XPC calls to avoid concurrent smd requests.
     let smdQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.smd")
     let prefs = UserDefaults.standard
@@ -464,15 +510,66 @@ struct DeviceMenuItemView {
     var autoLockPauseUntil: Date? = nil
     var autoLockPauseTimer: Timer? = nil
     var preLockSnoozeUntil: TimeInterval = 0
+    var manualLockGraceUntil: TimeInterval = 0
     var preLockCountdownActive = false
+    var didMuteAudioOnLock = false
     var activityHistory: [ActivityEvent] = []
-    private let maxActivityHistoryCount = 20
-    private var deviceAliasesCache: [String: String]? = nil
-    private var deviceRSSIOffsetsCache: [String: Int]? = nil
-    private var trustedWiFiCache: [String]? = nil
-    private var customScriptsCache: [CustomScriptItem]? = nil
-    private var quickActionsCache: [QuickActionConfig]? = nil
-    private var wifiLocationManager: CLLocationManager? = nil
+    private let maxActivityHistoryCount = 100
+    var scriptExecutionHistory: [ScriptExecutionRecord] = []
+    let maxScriptHistoryCount = 60
+    var notificationDeliveryHistory: [NotificationDeliveryRecord] = []
+    let maxNotificationHistoryCount = 50
+    var runningScriptProcesses: [UUID: Process] = [:]
+    var runningScriptTimeouts: [UUID: DispatchWorkItem] = [:]
+    var scriptTimedOutIDs: Set<UUID> = []
+    var scriptManuallyStoppedIDs: Set<UUID> = []
+    var scriptLastTriggerUptime: [UUID: TimeInterval] = [:]
+    let historyIOQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.history-io", qos: .utility)
+    let rssiHistory = RSSIHistoryStore(windowSeconds: 60.0, maxSamplesPerDevice: 120)
+    var notificationLastStatuses: [UUID: (ok: Bool, message: String)] = [:]
+    var deviceAliasesCache: [String: String]? = nil
+    var deviceCachedNamesCache: [String: String]? = nil
+    var deviceRSSIOffsetsCache: [String: Int]? = nil
+    var deviceRolesCache: [String: String]? = nil
+    var ignoredAssertionProcessesCache: [String]? = nil
+    var autoLockScheduleCache: AutoLockSchedule? = nil
+    var trustedWiFiCache: [String]? = nil
+    var customScriptsCache: [CustomScriptItem]? = nil
+    var eventNotificationChannelsCache: [EventNotificationChannel]? = nil
+    var notificationQuietHoursCache: NotificationQuietHours? = nil
+    var notificationTemplateCache: NotificationTemplateConfig? = nil
+    var wifiProfilesCache: [WiFiProfile]? = nil
+    var activeWiFiProfileID: UUID? = nil
+    var activeWiFiProfileName: String? = nil
+    var activeWiFiProfileSnapshot: WiFiProfile? = nil
+    var manualProfileOverrideID: UUID? = nil
+    var suppressedAutoProfileSSID: String? = nil
+    var autoLockPausedByWiFiProfile = false
+    var wifiProfileTimer: Timer? = nil
+
+    static let notificationTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm:ss"
+        return df
+    }()
+    private static let csvExportDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return df
+    }()
+    static let iso8601Formatter = ISO8601DateFormatter()
+    var webDAVAutoBackupWorkItem: DispatchWorkItem? = nil
+    var suppressAutoBackupScheduling = false
+    var quickActionsCache: [QuickActionConfig]? = nil
+    var wifiLocationManager: CLLocationManager? = nil
+    var appLockGuardRulesCache: [AppLockGuardRule]? = nil
+    var activeCameraCapturer: IntruderCameraCapturer? = nil
+    var powerSourceMonitor: PowerSourceMonitor? = nil
+    var lastKnownACPowerState: Bool? = nil
+    var lastExternalStatusExportUptime: TimeInterval = 0
+    var lastExpensiveStatusCheckUptime: TimeInterval = 0
+    var lastExportedExternalStatus: ExternalStatusSnapshot? = nil
+    var intruderSnapshotCountCache: Int? = nil
 
     // MARK: - Top Quick Actions Customization
 
@@ -495,6 +592,7 @@ struct DeviceMenuItemView {
         if let data = try? JSONEncoder().encode(normalized) {
             prefs.set(data, forKey: topQuickActionsKey)
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -531,14 +629,14 @@ struct DeviceMenuItemView {
         return uuid.uuidString
     }
 
-    private func loadDeviceAliases() -> [String: String] {
+    func loadDeviceAliases() -> [String: String] {
         if let cached = deviceAliasesCache { return cached }
         let loaded = prefs.dictionary(forKey: deviceAliasesKey) as? [String: String] ?? [:]
         deviceAliasesCache = loaded
         return loaded
     }
 
-    private func loadDeviceRSSIOffsets() -> [String: Int] {
+    func loadDeviceRSSIOffsets() -> [String: Int] {
         if let cached = deviceRSSIOffsetsCache { return cached }
         let raw = prefs.dictionary(forKey: deviceRSSIOffsetsKey) ?? [:]
         var loaded: [String: Int] = [:]
@@ -578,6 +676,7 @@ struct DeviceMenuItemView {
         }
         deviceAliasesCache = aliases
         prefs.set(aliases, forKey: deviceAliasesKey)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -608,7 +707,70 @@ struct DeviceMenuItemView {
         AppLogger.shared.log(.bluetooth, "更新设备信号偏移：\(effectiveDisplayTitle(for: uuid)) (\(String(format: "%+d", clamped)) dBm)")
         ble.recheckProximityAfterThresholdChange()
         updateStatusBarAppearance()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
+    }
+
+    private func loadCachedDeviceNames() -> [String: String] {
+        if let cached = deviceCachedNamesCache { return cached }
+        let loaded = prefs.dictionary(forKey: deviceCachedNamesKey) as? [String: String] ?? [:]
+        deviceCachedNamesCache = loaded
+        return loaded
+    }
+
+    func isRawIdentifierName(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if UUID(uuidString: trimmed) != nil { return true }
+        let macParts = trimmed.split(whereSeparator: { $0 == ":" || $0 == "-" })
+        if macParts.count == 6 && macParts.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) {
+            return true
+        }
+        let ellipsisParts = trimmed.split(separator: "…")
+        if ellipsisParts.count == 2 &&
+           ellipsisParts[0].count >= 4 && ellipsisParts[1].count >= 4 &&
+           ellipsisParts.allSatisfy({ $0.allSatisfy(\.isHexDigit) }) {
+            return true
+        }
+        return false
+    }
+
+    private func resolvedCanonicalMAC(for uuid: UUID) -> String? {
+        if let mac = ble.devices[uuid]?.macAddr, !mac.isEmpty {
+            return canonicalMAC(mac)
+        }
+        if let mac = getLEDeviceInfoFromUUID(uuid.uuidString)?.macAddr, !mac.isEmpty {
+            return canonicalMAC(mac)
+        }
+        if let dict = prefs.dictionary(forKey: "deviceMACs") as? [String: String],
+           let match = dict.first(where: { $0.value.caseInsensitiveCompare(uuid.uuidString) == .orderedSame }) {
+            return canonicalMAC(match.key)
+        }
+        return nil
+    }
+
+    func rememberFriendlyDeviceName(for device: Device) {
+        let title = device.displayPrimaryTitle()
+        guard !isRawIdentifierName(title) else { return }
+        let key: String
+        if let mac = device.macAddr, !mac.isEmpty {
+            key = canonicalMAC(mac)
+        } else if let mac = resolvedCanonicalMAC(for: device.uuid) {
+            key = mac
+        } else {
+            return
+        }
+        var cached = loadCachedDeviceNames()
+        if cached[key] != title {
+            cached[key] = title
+            deviceCachedNamesCache = cached
+            prefs.set(cached, forKey: deviceCachedNamesKey)
+        }
+    }
+
+    func cachedFriendlyName(for uuid: UUID) -> String? {
+        guard let mac = resolvedCanonicalMAC(for: uuid) else { return nil }
+        return loadCachedDeviceNames()[mac]
     }
 
     func effectiveDisplayTitle(for uuid: UUID) -> String {
@@ -616,12 +778,100 @@ struct DeviceMenuItemView {
             return alias
         }
         if let device = ble.devices[uuid] {
-            return device.displayPrimaryTitle()
+            let liveTitle = device.displayPrimaryTitle()
+            if !isRawIdentifierName(liveTitle) {
+                rememberFriendlyDeviceName(for: device)
+                return liveTitle
+            }
+            if let cached = cachedFriendlyName(for: uuid) {
+                return cached
+            }
+            return liveTitle
+        }
+        if let cached = cachedFriendlyName(for: uuid) {
+            return cached
         }
         return monitoredDeviceTitle(uuid: uuid)
     }
 
-    // MARK: - Activity History (In-Memory Ring Buffer)
+    // MARK: - Per-Device Role (Both / Unlock Only / Lock Only)
+
+    func loadDeviceRoles() -> [String: String] {
+        if let cached = deviceRolesCache { return cached }
+        let loaded = prefs.dictionary(forKey: deviceRolesKey) as? [String: String] ?? [:]
+        deviceRolesCache = loaded
+        return loaded
+    }
+
+    func deviceRole(for uuid: UUID) -> DeviceRole {
+        let roles = loadDeviceRoles()
+        if let mac = resolvedCanonicalMAC(for: uuid),
+           let raw = roles[mac],
+           let role = DeviceRole(rawValue: raw) {
+            return role
+        }
+        if let raw = roles[uuid.uuidString],
+           let role = DeviceRole(rawValue: raw) {
+            return role
+        }
+        return .both
+    }
+
+    func setDeviceRole(_ role: DeviceRole, for uuid: UUID) {
+        var roles = loadDeviceRoles()
+        let key = deviceCustomizationKey(for: uuid)
+        if role == .both {
+            roles.removeValue(forKey: key)
+            roles.removeValue(forKey: uuid.uuidString)
+        } else {
+            roles[key] = role.rawValue
+            if key != uuid.uuidString {
+                roles.removeValue(forKey: uuid.uuidString)
+            }
+        }
+        deviceRolesCache = roles
+        prefs.set(roles, forKey: deviceRolesKey)
+        AppLogger.shared.log(.bluetooth, "更新设备角色：\(effectiveDisplayTitle(for: uuid)) -> \(role.rawValue)")
+        ble.recheckProximityAfterThresholdChange()
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    // MARK: - Activity History (Persisted Ring Buffer)
+
+    func appSupportDirectoryURL() -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("BLEUnlock", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func activityHistoryFileURL() -> URL? {
+        appSupportDirectoryURL()?.appendingPathComponent("activity_history.json")
+    }
+
+    func loadPersistedActivityHistory() {
+        guard let url = activityHistoryFileURL(),
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([ActivityEvent].self, from: data) else {
+            return
+        }
+        activityHistory = Array(decoded.prefix(maxActivityHistoryCount))
+    }
+
+    private func persistActivityHistory() {
+        let snapshot = activityHistory
+        guard let url = activityHistoryFileURL() else { return }
+        historyIOQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
 
     func recordActivity(_ kind: ActivityEventKind, device: UUID? = nil, rssi: Int? = nil, detail: String? = nil) {
         let deviceName = device.map { effectiveDisplayTitle(for: $0) }
@@ -630,12 +880,50 @@ struct DeviceMenuItemView {
         if activityHistory.count > maxActivityHistoryCount {
             activityHistory.removeLast(activityHistory.count - maxActivityHistoryCount)
         }
+        persistActivityHistory()
         notifyModernUI()
     }
 
     func clearActivityHistory() {
         activityHistory.removeAll()
+        persistActivityHistory()
         notifyModernUI()
+    }
+
+    func removeActivityEvent(id: UUID) {
+        activityHistory.removeAll { $0.id == id }
+        persistActivityHistory()
+        notifyModernUI()
+    }
+
+    func exportActivityHistoryCSV() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "BLEUnlock-events.csv"
+        panel.title = t("ui_export_history")
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let df = Self.csvExportDateFormatter
+        func csvEscape(_ s: String) -> String {
+            let escaped = s.replacingOccurrences(of: "\"", with: "\"\"")
+            return "\"\(escaped)\""
+        }
+        var lines = ["\u{FEFF}Time,Event,Device,RSSI,Detail"]
+        for ev in activityHistory {
+            lines.append([
+                csvEscape(df.string(from: ev.date)),
+                csvEscape(ev.kind.rawValue),
+                csvEscape(ev.deviceName ?? ""),
+                csvEscape(ev.rssi.map { "\($0) dBm" } ?? ""),
+                csvEscape(ev.detail ?? "")
+            ].joined(separator: ","))
+        }
+        do {
+            try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            AppLogger.shared.log(.system, "已导出事件记录：\(url.lastPathComponent)（共 \(activityHistory.count) 条）")
+        } catch {
+            errorModal(t("ui_export_failed"), info: error.localizedDescription)
+        }
     }
 
     // MARK: - Temporary Pause Auto-Lock
@@ -674,6 +962,7 @@ struct DeviceMenuItemView {
         autoLockPauseTimer = nil
         autoLockPaused = false
         autoLockPauseUntil = nil
+        autoLockPausedByWiFiProfile = false
         recordActivity(.resumed)
         AppLogger.shared.log(.system, "自动锁屏已恢复")
         updateStatusBarAppearance()
@@ -750,118 +1039,36 @@ struct DeviceMenuItemView {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    // MARK: - Trusted Wi-Fi SSIDs
+    // MARK: - Presentation / Fullscreen Video Assertion Guard & Whitelist
 
-    func trustedWiFiSSIDs() -> [String] {
-        if let cached = trustedWiFiCache { return cached }
-        let list = prefs.stringArray(forKey: trustedWiFiSSIDsKey) ?? []
-        trustedWiFiCache = list
+    func ignoredAssertionProcesses() -> [String] {
+        if let cached = ignoredAssertionProcessesCache { return cached }
+        let list = prefs.stringArray(forKey: ignoredAssertionProcessesKey) ?? []
+        ignoredAssertionProcessesCache = list
         return list
     }
 
-    func addTrustedWiFi(_ ssid: String) {
-        let trimmed = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+    func addIgnoredAssertionProcess(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var list = trustedWiFiSSIDs()
+        var list = ignoredAssertionProcesses()
         if !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             list.append(trimmed)
-            trustedWiFiCache = list
-            prefs.set(list, forKey: trustedWiFiSSIDsKey)
+            ignoredAssertionProcessesCache = list
+            prefs.set(list, forKey: ignoredAssertionProcessesKey)
+            AppLogger.shared.log(.lock, "已将防休眠进程加入白名单：\(trimmed)")
+            ble.recheckProximityAfterThresholdChange()
             notifyModernUI()
         }
     }
 
-    func removeTrustedWiFi(_ ssid: String) {
-        var list = trustedWiFiSSIDs()
-        list.removeAll { $0 == ssid }
-        trustedWiFiCache = list
-        prefs.set(list, forKey: trustedWiFiSSIDsKey)
+    func removeIgnoredAssertionProcess(_ name: String) {
+        var list = ignoredAssertionProcesses()
+        list.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
+        ignoredAssertionProcessesCache = list
+        prefs.set(list, forKey: ignoredAssertionProcessesKey)
         notifyModernUI()
     }
-
-    func toggleTrustedWiFi(_ ssid: String) {
-        let list = trustedWiFiSSIDs()
-        if let existing = list.first(where: { $0.caseInsensitiveCompare(ssid) == .orderedSame }) {
-            removeTrustedWiFi(existing)
-        } else {
-            addTrustedWiFi(ssid)
-        }
-    }
-
-    func currentWiFiSSID() -> String? {
-        guard let ssid = CWWiFiClient.shared().interface()?.ssid(), !ssid.isEmpty else {
-            return nil
-        }
-        return ssid
-    }
-
-    func isLocationAuthorizedForWiFi() -> Bool {
-        if #available(macOS 11.0, *) {
-            let status = CLLocationManager().authorizationStatus
-            return status == .authorizedAlways || status == .authorized
-        }
-        let status = CLLocationManager.authorizationStatus()
-        return status == .authorizedAlways || status == .authorized
-    }
-
-    func requestLocationPermissionForWiFi() {
-        if wifiLocationManager == nil {
-            wifiLocationManager = CLLocationManager()
-        }
-        if #available(macOS 10.15, *) {
-            wifiLocationManager?.requestWhenInUseAuthorization()
-        }
-        wifiLocationManager?.startUpdatingLocation()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.wifiLocationManager?.stopUpdatingLocation()
-            self?.notifyModernUI()
-        }
-    }
-
-    func loadKnownWiFiSSIDs(completion: @escaping ([String]) -> Void) {
-        let ifName = CWWiFiClient.shared().interface()?.interfaceName ?? "en0"
-        let current = currentWiFiSSID()
-        DispatchQueue.global(qos: .userInitiated).async {
-            var results: [String] = []
-            if let c = current, !c.isEmpty {
-                results.append(c)
-            }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-            process.arguments = ["-listpreferredwirelessnetworks", ifName]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                if let output = String(data: data, encoding: .utf8) {
-                    let lines = output.components(separatedBy: .newlines)
-                    for line in lines.dropFirst() {
-                        let ssid = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !ssid.isEmpty else { continue }
-                        if !results.contains(where: { $0.caseInsensitiveCompare(ssid) == .orderedSame }) {
-                            results.append(ssid)
-                        }
-                    }
-                }
-            } catch {
-                // Ignore if networksetup fails
-            }
-            DispatchQueue.main.async {
-                completion(results)
-            }
-        }
-    }
-
-    func activeTrustedWiFiSSID() -> String? {
-        let trusted = trustedWiFiSSIDs()
-        guard !trusted.isEmpty, let current = currentWiFiSSID() else { return nil }
-        return trusted.first { $0.caseInsensitiveCompare(current) == .orderedSame }
-    }
-
-    // MARK: - Presentation / Fullscreen Video Assertion Guard
 
     func activeDisplaySleepAssertion() -> (processName: String, assertionName: String)? {
         var assertionsByProcess: Unmanaged<CFDictionary>?
@@ -869,6 +1076,7 @@ struct DeviceMenuItemView {
               let dict = assertionsByProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else {
             return nil
         }
+        let ignored = ignoredAssertionProcesses()
         let ownPID = ProcessInfo.processInfo.processIdentifier
         for (pidNum, assertions) in dict {
             let pid = pidNum.int32Value
@@ -880,6 +1088,9 @@ struct DeviceMenuItemView {
                     let appName = NSRunningApplication(processIdentifier: pid)?.localizedName
                         ?? (assertion[kIOPMAssertionNameKey as String] as? String)
                         ?? "PID \(pid)"
+                    if ignored.contains(where: { $0.caseInsensitiveCompare(appName) == .orderedSame }) {
+                        continue
+                    }
                     let assertionName = (assertion[kIOPMAssertionNameKey as String] as? String) ?? type
                     return (appName, assertionName)
                 }
@@ -890,6 +1101,138 @@ struct DeviceMenuItemView {
 
     func isPresentationOrVideoAssertionActive() -> Bool {
         activeDisplaySleepAssertion() != nil
+    }
+
+    // MARK: - Active Call Guard (Microphone / Camera)
+
+    func isPreventLockDuringCallEnabled() -> Bool {
+        prefs.bool(forKey: preventLockDuringCallKey)
+    }
+
+    func setPreventLockDuringCall(_ enabled: Bool) {
+        prefs.set(enabled, forKey: preventLockDuringCallKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func activeCallMediaDescription() -> String? {
+        let state = CallMediaDetector.activeCallMediaKind()
+        if state.micActive && state.cameraActive {
+            return t("ui_call_media_both")
+        }
+        if state.micActive {
+            return t("ui_call_media_mic")
+        }
+        if state.cameraActive {
+            return t("ui_call_media_camera")
+        }
+        return nil
+    }
+
+    // MARK: - Auto-Lock Active Schedule
+
+    func autoLockSchedule() -> AutoLockSchedule {
+        if let cached = autoLockScheduleCache { return cached }
+        if let data = prefs.data(forKey: autoLockScheduleKey),
+           let decoded = try? JSONDecoder().decode(AutoLockSchedule.self, from: data) {
+            autoLockScheduleCache = decoded
+            return decoded
+        }
+        let def = AutoLockSchedule.defaultSchedule
+        autoLockScheduleCache = def
+        return def
+    }
+
+    func setAutoLockSchedule(_ schedule: AutoLockSchedule) {
+        autoLockScheduleCache = schedule
+        if let data = try? JSONEncoder().encode(schedule) {
+            prefs.set(data, forKey: autoLockScheduleKey)
+        }
+        AppLogger.shared.log(.lock, schedule.enabled ? "更新自动锁屏生效时段：\(schedule.formattedRange)" : "已关闭自动锁屏生效时段限制")
+        ble.recheckProximityAfterThresholdChange()
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    // MARK: - Snooze, Manual-Lock Grace, Mute on Lock & Distance Calibration
+
+    func preLockSnoozeSeconds() -> Int {
+        if prefs.object(forKey: preLockSnoozeSecondsKey) == nil { return 60 }
+        return max(10, min(3600, prefs.integer(forKey: preLockSnoozeSecondsKey)))
+    }
+
+    func setPreLockSnoozeSeconds(_ seconds: Int) {
+        prefs.set(max(10, min(3600, seconds)), forKey: preLockSnoozeSecondsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func manualLockGraceSeconds() -> Int {
+        if prefs.object(forKey: manualLockGraceSecondsKey) == nil { return 15 }
+        return max(0, min(300, prefs.integer(forKey: manualLockGraceSecondsKey)))
+    }
+
+    func setManualLockGraceSeconds(_ seconds: Int) {
+        prefs.set(max(0, min(300, seconds)), forKey: manualLockGraceSecondsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func isMuteAudioOnLockEnabled() -> Bool {
+        prefs.bool(forKey: muteAudioOnLockKey)
+    }
+
+    func setMuteAudioOnLock(_ enabled: Bool) {
+        prefs.set(enabled, forKey: muteAudioOnLockKey)
+        if !enabled { didMuteAudioOnLock = false }
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func muteAudioIfConfigured() {
+        guard isMuteAudioOnLockEnabled() else { return }
+        if SystemAudioController.isMuted() == false {
+            if SystemAudioController.setMuted(true) {
+                didMuteAudioOnLock = true
+                AppLogger.shared.log(.system, "锁屏已自动静音系统音量")
+            }
+        }
+    }
+
+    func restoreAudioMuteIfNeeded() {
+        guard didMuteAudioOnLock else { return }
+        didMuteAudioOnLock = false
+        if SystemAudioController.setMuted(false) {
+            AppLogger.shared.log(.system, "解锁已恢复系统音量")
+        }
+    }
+
+    func strongestMonitoredRSSI() -> Int? {
+        ble.monitoredUUIDs.compactMap { displayedRSSI(for: $0) }.max()
+    }
+
+    @discardableResult
+    func calibrateUnlockThresholdToCurrentRSSI() -> Int? {
+        guard let live = strongestMonitoredRSSI() else { return nil }
+        let rounded = Int((Double(live) / 5.0).rounded()) * 5
+        let clamped = max(-95, min(-30, rounded))
+        if ble.lockRSSI != ble.LOCK_DISABLED && clamped < ble.lockRSSI {
+            setLockRSSIValue(clamped)
+        }
+        setUnlockRSSIValue(clamped)
+        return clamped
+    }
+
+    @discardableResult
+    func calibrateLockThresholdToCurrentRSSI() -> Int? {
+        guard let live = strongestMonitoredRSSI() else { return nil }
+        let rounded = Int((Double(live) / 5.0).rounded()) * 5
+        let clamped = max(-95, min(-30, rounded))
+        if ble.unlockRSSI != ble.UNLOCK_DISABLED && clamped > ble.unlockRSSI {
+            setUnlockRSSIValue(clamped)
+        }
+        setLockRSSIValue(clamped)
+        return clamped
     }
 
     func buildLockDiagnosticSnapshot() -> LockDiagnosticSnapshot {
@@ -910,6 +1253,7 @@ struct DeviceMenuItemView {
             let weakSec = state?.evidence.weakDuration(now: now)
             let age = state?.evidence.sampleAge(now: now)
             let weakEnough = state?.evidence.isWeak(now: now, delay: ble.proximityTimeout) ?? false
+            let role = deviceRole(for: uuid)
             let baseName = effectiveDisplayTitle(for: uuid)
             let displayName: String
             if let modelSub = ble.devices[uuid]?.displayModelSubtitle(),
@@ -919,7 +1263,9 @@ struct DeviceMenuItemView {
                 displayName = baseName
             }
             let statusText: String
-            if let r = rssi {
+            if !role.allowsLock {
+                statusText = t("ui_role_unlock_only")
+            } else if let r = rssi {
                 if weakEnough {
                     statusText = t("ui_diag_dev_away_met")
                 } else if r >= ble.lockRSSI {
@@ -939,11 +1285,13 @@ struct DeviceMenuItemView {
                 name: displayName,
                 rssi: rssi,
                 offset: deviceRSSIOffset(for: uuid),
+                role: role,
                 presence: state?.presence ?? false,
                 weakSeconds: weakSec,
                 sampleAge: age,
                 isWeakEnough: weakEnough,
-                statusText: statusText
+                statusText: statusText,
+                samples: rssiHistory.samples(for: uuid, now: now)
             ))
         }
         deviceRows.sort { a, b in
@@ -959,15 +1307,25 @@ struct DeviceMenuItemView {
 
         let summary: String
         let isBlocked: Bool
+        var blockedAssertionProcess: String? = nil
+        let schedule = autoLockSchedule()
+        let lockCapableDevices = deviceRows.filter { $0.role.allowsLock }
+
         if !lockEnabled {
             summary = t("ui_diag_lock_disabled")
             isBlocked = true
         } else if ble.monitoredUUIDs.isEmpty {
             summary = t("ui_diag_no_devices")
             isBlocked = true
+        } else if lockCapableDevices.isEmpty {
+            summary = t("ui_diag_no_lock_role_devices")
+            isBlocked = true
         } else if autoLockPaused {
             let rem = remainingPauseMinutes().map { String(format: t("ui_pause_remaining_mins"), $0) } ?? t("ui_pause_indefinite_short")
             summary = String(format: t("ui_diag_paused"), rem)
+            isBlocked = true
+        } else if !schedule.isActive(at: Date()) {
+            summary = String(format: t("ui_diag_outside_schedule"), schedule.formattedRange)
             isBlocked = true
         } else if now < preLockSnoozeUntil {
             let rem = max(1, Int(ceil(preLockSnoozeUntil - now)))
@@ -976,9 +1334,17 @@ struct DeviceMenuItemView {
         } else if let ssid = activeTrustedWiFiSSID() {
             summary = String(format: t("ui_diag_trusted_wifi"), ssid)
             isBlocked = true
+        } else if let appRule = activeAppLockGuardRule() {
+            let modeLabel = appRule.matchMode == .frontmost ? t("ui_app_guard_mode_frontmost") : t("ui_app_guard_mode_running")
+            summary = String(format: t("ui_diag_app_guard_blocked"), appRule.appName, modeLabel)
+            isBlocked = true
+        } else if isPreventLockDuringCallEnabled(), let media = activeCallMediaDescription() {
+            summary = String(format: t("ui_diag_call_blocked"), media)
+            isBlocked = true
         } else if prefs.bool(forKey: preventLockDuringPresentationKey),
                   let assertion = activeDisplaySleepAssertion() {
             summary = String(format: t("ui_diag_presentation_blocked"), assertion.processName, assertion.assertionName)
+            blockedAssertionProcess = assertion.processName
             isBlocked = true
         } else if manualLock {
             summary = t("ui_diag_manual_lock")
@@ -998,14 +1364,15 @@ struct DeviceMenuItemView {
                 isBlocked = false
             }
         } else {
-            let notWeakCount = deviceRows.filter { !$0.isWeakEnough }.count
-            summary = String(format: t("ui_diag_not_satisfied_count"), notWeakCount, deviceRows.count)
+            let notWeakCount = lockCapableDevices.filter { !$0.isWeakEnough }.count
+            summary = String(format: t("ui_diag_not_satisfied_count"), notWeakCount, lockCapableDevices.count)
             isBlocked = false
         }
 
         return LockDiagnosticSnapshot(
             summary: summary,
             isBlocked: isBlocked,
+            blockedAssertionProcess: blockedAssertionProcess,
             lockEnabled: lockEnabled,
             lockRSSI: ble.lockRSSI,
             unlockRSSI: ble.unlockRSSI,
@@ -1032,6 +1399,7 @@ struct DeviceMenuItemView {
         if !enabled {
             cancelPreLockCountdownIfNeeded()
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -1046,120 +1414,14 @@ struct DeviceMenuItemView {
     func setPreLockCountdownSeconds(_ seconds: Int) {
         let clamped = max(1, min(60, seconds))
         prefs.set(clamped, forKey: preLockCountdownSecondsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setPreventLockDuringPresentation(_ enabled: Bool) {
         prefs.set(enabled, forKey: preventLockDuringPresentationKey)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
-    }
-
-    private func defaultLegacyScriptURL() -> URL? {
-        guard let directory = try? FileManager.default.url(for: .applicationScriptsDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
-            return nil
-        }
-        return directory.appendingPathComponent("event")
-    }
-
-    func customScripts() -> [CustomScriptItem] {
-        if let cached = customScriptsCache { return cached }
-        if let data = prefs.data(forKey: customScriptsKey),
-           let decoded = try? JSONDecoder().decode([CustomScriptItem].self, from: data) {
-            customScriptsCache = decoded
-            return decoded
-        }
-        // Migrate legacy single customScriptPath if set.
-        let legacyPath = (prefs.string(forKey: customScriptPathKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var initial: [CustomScriptItem] = []
-        if !legacyPath.isEmpty {
-            initial.append(CustomScriptItem(path: legacyPath, enabled: true))
-            saveCustomScripts(initial)
-        } else {
-            customScriptsCache = initial
-        }
-        return initial
-    }
-
-    private func saveCustomScripts(_ items: [CustomScriptItem]) {
-        customScriptsCache = items
-        if let encoded = try? JSONEncoder().encode(items) {
-            prefs.set(encoded, forKey: customScriptsKey)
-        }
-        notifyModernUI()
-    }
-
-    func addCustomScripts(paths: [String]) {
-        var list = customScripts()
-        var changed = false
-        for rawPath in paths {
-            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if !list.contains(where: { $0.path == trimmed }) {
-                list.append(CustomScriptItem(path: trimmed, enabled: true))
-                changed = true
-            }
-        }
-        if changed {
-            saveCustomScripts(list)
-        }
-    }
-
-    func setCustomScriptItemEnabled(id: UUID, enabled: Bool) {
-        var list = customScripts()
-        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
-        list[idx].enabled = enabled
-        saveCustomScripts(list)
-    }
-
-    func removeCustomScriptItem(id: UUID) {
-        var list = customScripts()
-        list.removeAll { $0.id == id }
-        saveCustomScripts(list)
-    }
-
-    func isCustomScriptEnabled() -> Bool {
-        if prefs.object(forKey: customScriptEnabledKey) == nil {
-            if !customScripts().isEmpty { return true }
-            return FileManager.default.isExecutableFile(atPath: defaultLegacyScriptURL()?.path ?? "")
-        }
-        return prefs.bool(forKey: customScriptEnabledKey)
-    }
-
-    func setCustomScriptEnabled(_ enabled: Bool) {
-        prefs.set(enabled, forKey: customScriptEnabledKey)
-        notifyModernUI()
-    }
-
-    func resolvedExecutableScriptURLs() -> [URL] {
-        let items = customScripts()
-        if !items.isEmpty {
-            return items
-                .filter { $0.enabled }
-                .map { URL(fileURLWithPath: ($0.path as NSString).expandingTildeInPath) }
-        }
-        if let legacy = defaultLegacyScriptURL() {
-            return [legacy]
-        }
-        return []
-    }
-
-    @discardableResult
-    func testCustomScript(at path: String) -> Bool {
-        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        guard FileManager.default.isExecutableFile(atPath: url.path) else {
-            return false
-        }
-        let process = Process()
-        process.executableURL = url
-        process.arguments = ["test", lastRSSI.map(String.init) ?? ""]
-        do {
-            try process.run()
-            AppLogger.shared.log(.system, "已触发测试脚本：\(url.lastPathComponent)")
-            return true
-        } catch {
-            AppLogger.shared.log(.system, "测试脚本启动失败（\(url.lastPathComponent)）：\(error.localizedDescription)")
-            return false
-        }
     }
 
     func cancelPreLockCountdownIfNeeded() {
@@ -1186,6 +1448,7 @@ struct DeviceMenuItemView {
         prefs.set(style.rawValue, forKey: menuBarDisplayStyleKey)
         prefs.set(style != .iconOnly, forKey: showRSSIInMenuBarKey)
         updateStatusBarAppearance()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -1899,6 +2162,7 @@ struct DeviceMenuItemView {
     }
 
     func newDevice(device: Device) {
+        rememberFriendlyDeviceName(for: device)
         if let checkbox = deviceCheckboxDict[device.uuid] {
             // NOTE: menuWillOpen refreshes every row, so a closed menu skips the per-advertisement layout.
             if deviceMenuIsOpen {
@@ -1972,6 +2236,7 @@ struct DeviceMenuItemView {
     }
     
     func updateDevice(device: Device) {
+        rememberFriendlyDeviceName(for: device)
         macInheritLog("updateDevice: uuid=\(device.uuid.uuidString) mac=\(device.macAddr ?? "nil") isMonitored=\(ble.isMonitoring(uuid: device.uuid))")
         // MAC-based merge: unmonitored device that just resolved MAC matching a monitored one
         if !ble.isMonitoring(uuid: device.uuid), let mac = device.macAddr {
@@ -2046,6 +2311,8 @@ struct DeviceMenuItemView {
     }
 
     func replaceMonitoredDevice(oldUUID: UUID, with newDevice: Device) {
+        rssiHistory.remap(from: oldUUID, to: newDevice.uuid)
+        rememberFriendlyDeviceName(for: newDevice)
         macInheritLog("replaceMonitoredDevice: old=\(oldUUID.uuidString) -> new=\(newDevice.uuid.uuidString) mac=\(newDevice.macAddr ?? "nil") isMonitored=\(ble.isMonitoring(uuid: oldUUID)) menuOpen=\(deviceMenuIsOpen)")
         // Clean up insertion order: remove any prior entry for newUUID (from newDevice)
         // before replacing oldUUID's position, preventing duplicates.
@@ -2284,10 +2551,11 @@ struct DeviceMenuItemView {
         return String(format: t("monitor_status_not_detected"), 0, orderedUUIDs.count)
     }
 
-    func notifyModernUI() {
+    func notifyModernUI(signalsOnly: Bool = false) {
         if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
-            ui.notifyDataChanged()
+            ui.notifyDataChanged(signalsOnly: signalsOnly)
         }
+        exportExternalStatusIfNeeded(force: !signalsOnly)
     }
 
     @objc func handleStatusItemAction(_ sender: NSStatusBarButton) {
@@ -2310,15 +2578,56 @@ struct DeviceMenuItemView {
         case .openSettings:
             if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
                 ui.closePopover()
-                ui.openSettings(tab: .proximity)
+                ui.toggleSettingsWindow(tab: .proximity)
             }
         case .togglePauseAutoLock:
             togglePauseAutoLock(showHUD: true)
+        case .togglePassiveMode:
+            let next = !prefs.bool(forKey: "passiveMode")
+            setPassiveModeValue(next)
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.showStatusToast(
+                    symbol: next ? "eye.fill" : "lock.shield.fill",
+                    isGreen: !next,
+                    title: next ? t("ui_toast_passive_on_title") : t("ui_toast_passive_off_title"),
+                    subtitle: next ? t("ui_toast_passive_on_subtitle") : t("ui_toast_passive_off_subtitle")
+                )
+            }
+        case .rescanDevices:
+            ble.scanForPeripherals()
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.showStatusToast(
+                    symbol: "dot.radiowaves.left.and.right",
+                    isGreen: true,
+                    title: t("ui_toast_rescan_title"),
+                    subtitle: t("ui_toast_rescan_subtitle")
+                )
+            }
+        case .openLogs:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.closePopover()
+                ui.toggleDiagnosticLogsWindow()
+            }
+        case .openActivityHistory:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.closePopover()
+                ui.toggleActivityHistoryWindow()
+            }
+        case .openScriptsManager:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.closePopover()
+                ui.toggleCustomScriptsWindow()
+            }
+        case .openNotificationsManager:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.closePopover()
+                ui.toggleEventNotificationsWindow()
+            }
         }
     }
 
     func updateMonitorStatusItems() {
-        notifyModernUI()
+        notifyModernUI(signalsOnly: true)
         // NOTE: menuWillOpen refreshes the summary, so a closed menu skips the per-advertisement rebuild.
         guard mainMenuIsOpen else { return }
         monitorMenuItem?.title = monitoredSummaryTitle()
@@ -2404,35 +2713,84 @@ struct DeviceMenuItemView {
     }
 
     func runScript(_ arg: String, device: UUID? = nil, deviceRSSI: Int? = nil) {
+        dispatchEventNotifications(eventArg: arg, device: device, deviceRSSI: deviceRSSI)
         guard isCustomScriptEnabled() else { return }
-        let urls = resolvedExecutableScriptURLs()
-        guard !urls.isEmpty else { return }
-        var arguments = [arg]
+        let rssiStr = lastRSSI.map(String.init) ?? ""
+        let devName = device.map { effectiveDisplayTitle(for: $0) } ?? ""
+        let devID = device.map { monitoredDeviceIdentifier(uuid: $0) } ?? ""
+        let devRSSIStr = deviceRSSI.map(String.init) ?? ""
+
+        var defaultArguments = [arg]
         if let r = lastRSSI {
-            arguments.append(String(r))
+            defaultArguments.append(String(r))
         }
-        if let device = device {
+        if let _ = device {
             if lastRSSI == nil {
-                arguments.append("")
+                defaultArguments.append("")
             }
-            arguments.append(effectiveDisplayTitle(for: device))
-            arguments.append(monitoredDeviceIdentifier(uuid: device))
-            arguments.append(deviceRSSI.map(String.init) ?? "")
+            defaultArguments.append(devName)
+            defaultArguments.append(devID)
+            defaultArguments.append(devRSSIStr)
         }
-        for file in urls {
-            guard FileManager.default.isExecutableFile(atPath: file.path) else {
-                AppLogger.shared.log(.system, "跳过脚本（不存在或无执行权限）：\(file.lastPathComponent)")
-                continue
+
+        let env: [String: String] = [
+            "BLEUNLOCK_EVENT": arg,
+            "BLEUNLOCK_RSSI": rssiStr,
+            "BLEUNLOCK_DEVICE": devName,
+            "BLEUNLOCK_DEVICE_ID": devID,
+            "BLEUNLOCK_DEVICE_RSSI": devRSSIStr
+        ]
+
+        let items = customScripts()
+        if !items.isEmpty {
+            let triggerEvent = ScriptTriggerEvent.from(arg: arg)
+            let nowUp = ProcessInfo.processInfo.systemUptime
+            for item in items where item.enabled {
+                if let ev = triggerEvent, !item.triggers.contains(ev) {
+                    continue
+                }
+                if item.cooldownSeconds > 0,
+                   let lastRun = scriptLastTriggerUptime[item.id],
+                   nowUp - lastRun < Double(item.cooldownSeconds) {
+                    let remain = Int(ceil(Double(item.cooldownSeconds) - (nowUp - lastRun)))
+                    AppLogger.shared.log(.system, "跳过脚本（冷却中，剩余 \(remain)s）：\(item.displayName)")
+                    continue
+                }
+                scriptLastTriggerUptime[item.id] = nowUp
+                let customArgs = ScriptArgumentParser.parse(
+                    item.arguments,
+                    event: arg,
+                    rssi: rssiStr,
+                    device: devName,
+                    deviceID: devID
+                )
+                let finalArgs = customArgs.isEmpty ? defaultArguments : customArgs
+                let url = URL(fileURLWithPath: (item.path as NSString).expandingTildeInPath)
+                var itemEnv = env
+                if !item.customEnv.isEmpty {
+                    for (k, v) in ScriptEnvParser.parse(item.customEnv) {
+                        itemEnv[k] = v
+                    }
+                }
+                _ = launchTrackedScript(
+                    url: url,
+                    scriptId: item.id,
+                    eventLabel: arg,
+                    arguments: finalArgs,
+                    extraEnvironment: itemEnv,
+                    useLoginShell: item.useLoginShell,
+                    timeoutSeconds: item.timeoutSeconds
+                )
             }
-            let process = Process()
-            process.executableURL = file
-            process.arguments = arguments
-            do {
-                try process.run()
-                AppLogger.shared.log(.system, "已执行自定义脚本：\(file.lastPathComponent)（事件=\(arg)）")
-            } catch {
-                AppLogger.shared.log(.system, "自定义脚本启动失败（\(file.lastPathComponent)）：\(error.localizedDescription)")
-            }
+        } else if let legacy = defaultLegacyScriptURL(),
+                  FileManager.default.isExecutableFile(atPath: legacy.path) {
+            _ = launchTrackedScript(
+                url: legacy,
+                scriptId: nil,
+                eventLabel: arg,
+                arguments: defaultArguments,
+                extraEnvironment: env
+            )
         }
     }
 
@@ -2443,14 +2801,14 @@ struct DeviceMenuItemView {
     @discardableResult
     func runAppleScript(_ source: String, label: String) -> String? {
         guard let script = NSAppleScript(source: source) else {
-            print("AppleScript compile failed for \(label)")
+            bleDebugLog("AppleScript compile failed for \(label)")
             return nil
         }
 
         var error: NSDictionary?
         let result = script.executeAndReturnError(&error)
         if let error {
-            print("AppleScript \(label) failed: \(error)")
+            bleDebugLog("AppleScript \(label) failed: \(error)")
             return nil
         }
 
@@ -2487,7 +2845,7 @@ struct DeviceMenuItemView {
             }
         }
 
-        print("Automation permission check for \(app.displayName) returned \(status)")
+        bleDebugLog("Automation permission check for \(app.displayName) returned \(status)")
         return false
     }
 
@@ -2500,9 +2858,9 @@ struct DeviceMenuItemView {
 
             let status = automationPermissionStatus(for: app, askUserIfNeeded: true)
             if status == noErr {
-                print("Automation permission granted for \(app.displayName)")
+                bleDebugLog("Automation permission granted for \(app.displayName)")
             } else {
-                print("Automation permission request for \(app.displayName) returned \(status)")
+                bleDebugLog("Automation permission request for \(app.displayName) returned \(status)")
             }
         }
     }
@@ -2682,7 +3040,7 @@ struct DeviceMenuItemView {
                     self.pausedMediaAppsLock.lock()
                     self.pausedMediaApps.insert(app)
                     self.pausedMediaAppsLock.unlock()
-                    print("Paused \(app.displayName)")
+                    bleDebugLog("Paused \(app.displayName)")
                 }
             }
         }
@@ -2701,7 +3059,7 @@ struct DeviceMenuItemView {
                 guard self.hasAutomationPermission(for: app) else { continue }
                 let result = self.runAppleScript(self.resumeScript(for: app), label: "resume \(app.displayName)")
                 if self.didResumeMediaApp(app, result: result) {
-                    print("Resumed \(app.displayName)")
+                    bleDebugLog("Resumed \(app.displayName)")
                 }
             }
         }
@@ -2718,10 +3076,10 @@ struct DeviceMenuItemView {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app"))
         } else {
             if SACLockScreenImmediate() != 0 {
-                print("Failed to lock screen")
+                bleDebugLog("Failed to lock screen")
             }
             if prefs.bool(forKey: "sleepDisplay") {
-                print("sleep display")
+                bleDebugLog("sleep display")
                 sleepDisplay()
             }
         }
@@ -2732,6 +3090,7 @@ struct DeviceMenuItemView {
         AppLogger.shared.log(.bluetooth, "接近状态变化：shouldUnlock=\(shouldUnlock), shouldLock=\(shouldLock), reason=\(reason), device=\(devLabel), rssi=\(deviceRSSI.map { "\($0) dBm" } ?? "nil")", dedupWindow: 2)
         if manualLock && shouldLock {
             manualLock = false
+            manualLockGraceUntil = 0
             if shouldUnlock {
                 return
             }
@@ -2747,6 +3106,7 @@ struct DeviceMenuItemView {
             cancelUnlockTimers()
             startAutomaticLockChecks()
             manualLock = false
+            manualLockGraceUntil = 0
         } else if shouldUnlock {
             pendingLockDevice = nil
             pendingLockDeviceRSSI = nil
@@ -2766,11 +3126,11 @@ struct DeviceMenuItemView {
                     pendingUnlockDeviceRSSI = deviceRSSI
                     let now = Date().timeIntervalSince1970
                     if now - lastDisplayWakeRequestAt >= minimumWakeRequestInterval {
-                        print("Waking display")
+                        bleDebugLog("Waking display")
                         lastDisplayWakeRequestAt = now
                         wakeDisplay()
                     } else {
-                        print("Skipping wake display retry while display wake is still pending")
+                        bleDebugLog("Skipping wake display retry while display wake is still pending")
                     }
                 }
                 tryUnlockScreen(device: device, deviceRSSI: deviceRSSI)
@@ -2804,6 +3164,7 @@ struct DeviceMenuItemView {
         pendingLockDeviceRSSI = nil
         cancelAutomaticLockChecks()
         pauseNowPlaying()
+        muteAudioIfConfigured()
         lockOrSaveScreen()
         notifyUser(reason.rawValue)
         runScript(reason.rawValue, device: device, deviceRSSI: deviceRSSI)
@@ -2820,10 +3181,16 @@ struct DeviceMenuItemView {
         }
         // Reconcile wall-clock pause expiration before evaluating auto-lock.
         syncAutoLockPauseExpiration()
-        // Defer automatic lock when user explicitly paused auto-lock, snoozed a countdown,
-        // is on a trusted Wi-Fi network, or is presenting/watching fullscreen video.
+        // Defer automatic lock when user explicitly paused auto-lock, outside schedule, snoozed a countdown,
+        // is on a trusted Wi-Fi network, is in an active call, or is presenting/watching fullscreen video.
         if autoLockPaused {
             AppLogger.shared.log(.lock, "暂缓锁屏：自动锁屏当前处于暂停状态", dedupWindow: 15)
+            cancelPreLockCountdownIfNeeded()
+            return
+        }
+        let schedule = autoLockSchedule()
+        if !schedule.isActive(at: Date()) {
+            AppLogger.shared.log(.lock, "暂缓锁屏：当前不在自动锁屏生效时段内（\(schedule.formattedRange)）", dedupWindow: 30)
             cancelPreLockCountdownIfNeeded()
             return
         }
@@ -2835,6 +3202,16 @@ struct DeviceMenuItemView {
         }
         if let ssid = activeTrustedWiFiSSID() {
             AppLogger.shared.log(.lock, "暂缓锁屏：当前已连接受信任 Wi-Fi（\(ssid)）", dedupWindow: 15)
+            cancelPreLockCountdownIfNeeded()
+            return
+        }
+        if let appRule = activeAppLockGuardRule() {
+            AppLogger.shared.log(.lock, "暂缓锁屏：应用白名单命中「\(appRule.appName)」（\(appRule.matchMode.rawValue)）", dedupWindow: 15)
+            cancelPreLockCountdownIfNeeded()
+            return
+        }
+        if isPreventLockDuringCallEnabled(), let media = activeCallMediaDescription() {
+            AppLogger.shared.log(.lock, "暂缓锁屏：检测到通话设备占用（\(media)）", dedupWindow: 15)
             cancelPreLockCountdownIfNeeded()
             return
         }
@@ -2864,9 +3241,9 @@ struct DeviceMenuItemView {
                     onCancel: { [weak self] in
                         guard let self = self else { return }
                         self.preLockCountdownActive = false
-                        // Snooze for 60s after manual/activity cancel so it doesn't immediately re-trigger.
-                        self.preLockSnoozeUntil = ProcessInfo.processInfo.systemUptime + 60.0
-                        AppLogger.shared.log(.lock, "用户取消了锁屏倒计时，暂缓自动锁屏 60 秒")
+                        let snoozeSecs = self.preLockSnoozeSeconds()
+                        self.preLockSnoozeUntil = ProcessInfo.processInfo.systemUptime + Double(snoozeSecs)
+                        AppLogger.shared.log(.lock, "用户取消了锁屏倒计时，暂缓自动锁屏 \(snoozeSecs) 秒")
                         self.recordActivity(.lockCanceled, device: device, rssi: deviceRSSI)
                     },
                     onComplete: { [weak self] in
@@ -2878,9 +3255,24 @@ struct DeviceMenuItemView {
                             AppLogger.shared.log(.lock, "倒计时结束时状态已变更，放弃锁屏")
                             return
                         }
+                        if !self.autoLockSchedule().isActive(at: Date()) {
+                            self.preLockCountdownActive = false
+                            AppLogger.shared.log(.lock, "倒计时结束时不在生效时段内，放弃锁屏")
+                            return
+                        }
                         if let ssid = self.activeTrustedWiFiSSID() {
                             self.preLockCountdownActive = false
                             AppLogger.shared.log(.lock, "倒计时结束时已连接受信任 Wi-Fi（\(ssid)），放弃锁屏")
+                            return
+                        }
+                        if let appRule = self.activeAppLockGuardRule() {
+                            self.preLockCountdownActive = false
+                            AppLogger.shared.log(.lock, "倒计时结束时命中应用白名单「\(appRule.appName)」，放弃锁屏")
+                            return
+                        }
+                        if self.isPreventLockDuringCallEnabled(), let media = self.activeCallMediaDescription() {
+                            self.preLockCountdownActive = false
+                            AppLogger.shared.log(.lock, "倒计时结束时检测到通话占用（\(media)），放弃锁屏")
                             return
                         }
                         if self.prefs.bool(forKey: preventLockDuringPresentationKey),
@@ -2976,6 +3368,10 @@ struct DeviceMenuItemView {
     }
     
     func tryUnlockScreen(retryCount: Int = 0, device: UUID? = nil, deviceRSSI: Int? = nil) {
+        if ProcessInfo.processInfo.systemUptime < manualLockGraceUntil {
+            AppLogger.shared.log(.lock, "手动锁屏缓冲期内，跳过自动解锁", dedupWindow: 5)
+            return
+        }
         guard !manualLock else { return }
         guard ble.presence else { return }
         guard ble.hasStableUnlockEvidence() else { return }
@@ -3005,7 +3401,7 @@ struct DeviceMenuItemView {
             scheduleWakeUnlock(after: screensaverEscapeRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
             return
         } else if inScreensaver && recentlyWoke {
-            print("Skipping Escape key during wake recovery")
+            bleDebugLog("Skipping Escape key during wake recovery")
         }
 
         guard isScreenLocked() else {
@@ -3069,7 +3465,7 @@ struct DeviceMenuItemView {
         guard watchUnlockAttempts < watchUnlockMaxAttempts else { return }
 
         if inScreensaver && recentlyWoke() {
-            print("Skipping Escape key during wake recovery")
+            bleDebugLog("Skipping Escape key during wake recovery")
             if retryCount < wakeUnlockMaxRetries {
                 scheduleWakeUnlock(after: watchUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
             }
@@ -3084,7 +3480,7 @@ struct DeviceMenuItemView {
             return
         }
 
-        print("Sending input event to trigger Apple Watch unlock")
+        bleDebugLog("Sending input event to trigger Apple Watch unlock")
         watchUnlockAttempts += 1
         lastWatchUnlockTriggerAt = now
         sendWakeInputEvent()
@@ -3124,7 +3520,7 @@ struct DeviceMenuItemView {
         systemWakeTimer = nil
         guard hadPendingWork else { return }
 
-        print("complete system wake recovery")
+        bleDebugLog("complete system wake recovery")
         systemSleep = false
         applyDockIconVisibility()
         ble.resumeMonitoringAfterSystemWake()
@@ -3146,7 +3542,7 @@ struct DeviceMenuItemView {
     }
 
     @objc func onDisplayWake() {
-        print("display wake")
+        bleDebugLog("display wake")
         //unlockedAt = Date().timeIntervalSince1970
         displaySleep = false
         lastWakeAt = Date().timeIntervalSince1970
@@ -3159,7 +3555,7 @@ struct DeviceMenuItemView {
     }
 
     @objc func onDisplaySleep() {
-        print("display sleep")
+        bleDebugLog("display sleep")
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         displaySleep = true
@@ -3175,20 +3571,23 @@ struct DeviceMenuItemView {
     }
 
     @objc func onSystemWake() {
-        print("system wake")
+        bleDebugLog("system wake")
         syncAutoLockPauseExpiration()
         systemWakeTimer?.invalidate()
         systemWakeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false, block: { [weak self] _ in
             guard let self = self else { return }
-            print("delayed system wake job")
+            bleDebugLog("delayed system wake job")
             self.syncAutoLockPauseExpiration()
             self.completeSystemWakeRecovery()
             self.scheduleWakeUnlock(after: 1.0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                self?.evaluateActiveWiFiProfile(showToast: true)
+            }
         })
     }
     
     @objc func onSystemSleep() {
-        print("system sleep")
+        bleDebugLog("system sleep")
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         pendingLockDevice = nil
@@ -3203,9 +3602,24 @@ struct DeviceMenuItemView {
         // when the Bluetooth will become on again.
         // This enables Dock icon but the screen is off anyway.
         NSApp.setActivationPolicy(.regular)
+        exportExternalStatusIfNeeded(force: true)
+    }
+
+    @objc func onScreenLocked() {
+        bleDebugLog("screen locked")
+        cancelPreLockCountdownIfNeeded()
+        exportExternalStatusIfNeeded(force: true)
     }
 
     @objc func onUnlock() {
+        let unlockedDevice = pendingUnlockDevice
+        let unlockedDeviceRSSI = pendingUnlockDeviceRSSI
+        let unlockMode = ProximityUnlockMode.from(
+            wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
+            triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock")
+        )
+        let triggeredByWatchUnlock = lastWatchUnlockTriggerAt > 0
+            && (Date().timeIntervalSince1970 - lastWatchUnlockTriggerAt) <= 25.0
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         cancelUnlockTimers()
@@ -3217,17 +3631,33 @@ struct DeviceMenuItemView {
         inScreensaver = false
         lastSystemSleepStartedAt = 0
         lastScreensaverStartedAt = 0
+        if triggeredByWatchUnlock {
+            unlockedAt = Date().timeIntervalSince1970
+            recordActivity(.unlocked, device: unlockedDevice, rssi: unlockedDeviceRSSI)
+            runScript("unlocked", device: unlockedDevice, deviceRSSI: unlockedDeviceRSSI)
+            playNowPlaying()
+        }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
             guard let self = self else { return }
-            print("onUnlock")
+            bleDebugLog("onUnlock")
             if Date().timeIntervalSince1970 >= self.unlockedAt + 10 {
-                if self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED {
+                let deviceNearby = self.ble.presence || self.ble.hasStableUnlockEvidence()
+                let shouldEmitIntruded = self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED
+                    && unlockMode != .wakeOnly
+                    && (!self.isIntrudedOnlyWhenAwayEnabled() || !deviceNearby)
+                if shouldEmitIntruded {
+                    self.recordActivity(.intruded)
                     self.runScript("intruded")
+                    self.captureIntruderSnapshotIfEnabled()
+                } else if self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED && deviceNearby {
+                    AppLogger.shared.log(.lock, "屏幕已手动/Watch 解锁，且监控设备就在附近，已跳过非蓝牙解锁告警")
                 }
                 self.playNowPlaying()
             }
         })
         manualLock = false
+        manualLockGraceUntil = 0
+        restoreAudioMuteIfNeeded()
         // A manual unlock must not be immediately undone just because the
         // device is still away. Wait for a fresh proximity/lock transition.
         pendingLockDevice = nil
@@ -3236,18 +3666,21 @@ struct DeviceMenuItemView {
         Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
             self?.runAutomaticUpdateCheck()
         })
+        exportExternalStatusIfNeeded(force: true)
     }
 
     @objc func onScreensaverStart() {
-        print("screensaver start")
+        bleDebugLog("screensaver start")
         inScreensaver = true
         lastScreensaverStartedAt = Date().timeIntervalSince1970
+        exportExternalStatusIfNeeded(force: true)
     }
 
     @objc func onScreensaverStop() {
-        print("screensaver stop")
+        bleDebugLog("screensaver stop")
         inScreensaver = false
         lastScreensaverStartedAt = 0
+        exportExternalStatusIfNeeded(force: true)
     }
 
     func toggleMonitoredDevice(uuid: UUID) {
@@ -3260,6 +3693,7 @@ struct DeviceMenuItemView {
         saveMonitoredUUIDs(uuids)
         persistDeviceMACs()
         monitorDevices(uuids: uuids)
+        scheduleWebDAVAutoBackupIfNeeded()
         // If legacy menu is open, move the toggled item in real time
         if deviceMenuIsOpen {
             moveDeviceInMenu(uuid: uuid, nowMonitored: uuids.contains(uuid))
@@ -3437,7 +3871,7 @@ struct DeviceMenuItemView {
             return nil
         }
 
-        print("Password is not stored")
+        bleDebugLog("Password is not stored")
         if warn {
             errorModal(t("password_not_set"))
         }
@@ -3547,6 +3981,7 @@ struct DeviceMenuItemView {
         AppLogger.shared.log(.lock, "更新解锁阈值：\(value == ble.UNLOCK_DISABLED ? "禁用" : "\(value) dBm")")
         ble.recheckProximityAfterThresholdChange()
         refreshSettingsMenus()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3556,6 +3991,7 @@ struct DeviceMenuItemView {
         AppLogger.shared.log(.lock, "更新锁定阈值：\(value == ble.LOCK_DISABLED ? "禁用" : "\(value) dBm")")
         ble.recheckProximityAfterThresholdChange()
         refreshSettingsMenus()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3563,6 +3999,7 @@ struct DeviceMenuItemView {
         prefs.set(logic.rawValue, forKey: "unlockDeviceLogic")
         ble.setUnlockDeviceLogic(logic)
         refreshSettingsMenus()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3570,12 +4007,14 @@ struct DeviceMenuItemView {
         prefs.set(logic.rawValue, forKey: "lockDeviceLogic")
         ble.setLockDeviceLogic(logic)
         refreshSettingsMenus()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setLockDelayValue(_ value: Int) {
         prefs.set(value, forKey: "lockDelay")
         ble.proximityTimeout = Double(value)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3585,6 +4024,7 @@ struct DeviceMenuItemView {
         ble.lockOnSignalLoss = true
         prefs.set(true, forKey: "lockOnSignalLoss")
         if ble.shouldLock { startAutomaticLockChecks() }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3598,23 +4038,27 @@ struct DeviceMenuItemView {
                 evaluateAutomaticLock()
             }
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setPreventLockWhileActiveValue(_ enabled: Bool) {
         prefs.set(enabled, forKey: "preventLockWhileActive")
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setWakeOnProximityValue(_ value: Bool) {
         prefs.set(value, forKey: "wakeOnProximity")
         wakeOnProximityMenuItem?.state = value ? .on : .off
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setWakeWithoutUnlockingValue(_ value: Bool) {
         prefs.set(value, forKey: "wakeWithoutUnlocking")
         wakeWithoutUnlockingMenuItem?.state = value ? .on : .off
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3624,6 +4068,7 @@ struct DeviceMenuItemView {
         if value {
             startPermissionRecovery(promptAccessibility: false)
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3633,28 +4078,33 @@ struct DeviceMenuItemView {
             showPauseNowPlayingNoticeIfNeeded()
             requestAutomationPermissionsIfNeeded()
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setUseScreensaverValue(_ value: Bool) {
         prefs.set(value, forKey: "screensaver")
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setSleepDisplayValue(_ value: Bool) {
         prefs.set(value, forKey: "sleepDisplay")
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setPassiveModeValue(_ value: Bool) {
         prefs.set(value, forKey: "passiveMode")
         ble.setPassiveMode(value)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
     func setThresholdRSSIValue(_ value: Int) {
         ble.thresholdRSSI = value
         prefs.set(value, forKey: "thresholdRSSI")
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3683,6 +4133,7 @@ struct DeviceMenuItemView {
     func setShowInDockValue(_ value: Bool) {
         prefs.set(value, forKey: "showInDock")
         applyDockIconVisibility()
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3691,6 +4142,7 @@ struct DeviceMenuItemView {
         if !enabled {
             clearPendingUpdate()
         }
+        scheduleWebDAVAutoBackupIfNeeded()
         refreshUpdateMenuItems()
     }
 
@@ -3829,9 +4281,13 @@ struct DeviceMenuItemView {
     @objc func lockNow() {
         guard !isScreenLocked() else { return }
         manualLock = true
+        let grace = manualLockGraceSeconds()
+        manualLockGraceUntil = grace > 0 ? ProcessInfo.processInfo.systemUptime + Double(grace) : 0
         cancelPreLockCountdownIfNeeded()
         pauseNowPlaying()
+        muteAudioIfConfigured()
         lockOrSaveScreenAsync()
+        runScript("manual")
         recordActivity(.lockedManual)
     }
     
@@ -4266,7 +4722,7 @@ struct DeviceMenuItemView {
                 if showErrors {
                     errorModal("Failed to update Launch at Login", info: error.localizedDescription)
                 } else {
-                    print("Launch at Login update failed: \(error.localizedDescription)")
+                    bleDebugLog("Launch at Login update failed: \(error.localizedDescription)")
                 }
                 return false
             }
@@ -4279,7 +4735,130 @@ struct DeviceMenuItemView {
         return ok
     }
 
+    private func menuContainsAction(_ menu: NSMenu?, action: Selector) -> Bool {
+        guard let menu = menu else { return false }
+        for item in menu.items {
+            if item.action == action { return true }
+            if let sub = item.submenu, menuContainsAction(sub, action: action) { return true }
+        }
+        return false
+    }
+
+    private func installStandardApplicationMenuIfNeeded() {
+        // Menu-bar apps without an Edit menu lose standard Cmd+C/V/X/A/Z/W shortcuts in text fields.
+        if menuContainsAction(NSApp.mainMenu, action: #selector(NSText.paste(_:))) {
+            return
+        }
+        let appMenuBar = NSApp.mainMenu ?? NSMenu()
+
+        if appMenuBar.items.isEmpty {
+            let appMenuItem = NSMenuItem()
+            let appMenu = NSMenu()
+            appMenu.addItem(withTitle: "Hide BLEUnlock", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            appMenu.addItem(NSMenuItem.separator())
+            appMenu.addItem(withTitle: t("quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            appMenuItem.submenu = appMenu
+            appMenuBar.addItem(appMenuItem)
+        }
+
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenuItem.submenu = fileMenu
+        appMenuBar.addItem(fileMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        appMenuBar.addItem(editMenuItem)
+
+        NSApp.mainMenu = appMenuBar
+    }
+
+    private func sendEditAction(_ selector: Selector, in window: NSWindow) -> Bool {
+        var responder: NSResponder? = window.firstResponder
+        while let current = responder {
+            if current.responds(to: selector) {
+                if NSApp.sendAction(selector, to: current, from: nil) {
+                    return true
+                }
+            }
+            responder = current.nextResponder
+        }
+        if let textView = window.firstResponder as? NSTextView, let undoManager = textView.undoManager {
+            if selector == Selector(("undo:")) && undoManager.canUndo {
+                undoManager.undo()
+                return true
+            }
+            if selector == Selector(("redo:")) && undoManager.canRedo {
+                undoManager.redo()
+                return true
+            }
+        }
+        return NSApp.sendAction(selector, to: nil, from: nil)
+    }
+
+    /// In `.accessory` (menu-bar) activation policy, AppKit often skips `NSApp.mainMenu` key equivalents
+    /// for floating/secondary windows. Dispatch standard Edit/Close shortcuts directly to the window's
+    /// responder chain so Cmd+C/V/X/A/Z/Shift+Cmd+Z/Cmd+W work reliably in all text fields.
+    private func installEditShortcutMonitor() {
+        if let existing = editKeyMonitor {
+            NSEvent.removeMonitor(existing)
+            editKeyMonitor = nil
+        }
+        editKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self else { return event }
+            if #available(macOS 12.0, *),
+               let ui = self.modernUI as? ModernUIController,
+               ui.store.recordingAction != nil {
+                return event
+            }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command || flags == [.command, .shift],
+                  let key = event.charactersIgnoringModifiers?.lowercased(),
+                  let window = event.window ?? NSApp.keyWindow else {
+                return event
+            }
+
+            if flags == .command {
+                switch key {
+                case "c":
+                    if self.sendEditAction(#selector(NSText.copy(_:)), in: window) { return nil }
+                case "v":
+                    if self.sendEditAction(#selector(NSText.paste(_:)), in: window) { return nil }
+                case "x":
+                    if self.sendEditAction(#selector(NSText.cut(_:)), in: window) { return nil }
+                case "a":
+                    if self.sendEditAction(#selector(NSText.selectAll(_:)), in: window) { return nil }
+                case "z":
+                    if self.sendEditAction(Selector(("undo:")), in: window) { return nil }
+                case "w":
+                    if !event.isARepeat && window.styleMask.contains(.closable) {
+                        window.performClose(nil)
+                        return nil
+                    }
+                default:
+                    break
+                }
+            } else if flags == [.command, .shift] && key == "z" {
+                if self.sendEditAction(Selector(("redo:")), in: window) { return nil }
+            }
+            return event
+        }
+    }
+
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+        installStandardApplicationMenuIfNeeded()
+        installEditShortcutMonitor()
         migrateLegacyAppDataIfNeeded()
         if prefs.object(forKey: "lockOnSignalLoss") != nil {
             ble.lockOnSignalLoss = prefs.bool(forKey: "lockOnSignalLoss")
@@ -4311,6 +4890,19 @@ struct DeviceMenuItemView {
         ble.delegate = self
         ble.rssiOffsetProvider = { [weak self] uuid in
             self?.deviceRSSIOffset(for: uuid) ?? 0
+        }
+        ble.deviceRoleProvider = { [weak self] uuid in
+            self?.deviceRole(for: uuid) ?? .both
+        }
+        ble.onCalibratedRSSI = { [weak self] uuid, rssi in
+            self?.rssiHistory.append(uuid: uuid, rssi: rssi, uptime: ProcessInfo.processInfo.systemUptime)
+        }
+        loadPersistedActivityHistory()
+        loadPersistedScriptHistory()
+        loadPersistedNotificationHistory()
+        updateWiFiProfileMonitorTimer()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.evaluateActiveWiFiProfile(showToast: false)
         }
         let monitoredUUIDs = loadMonitoredUUIDs()
         // Resolve MAC addresses for monitored devices at startup so cross-correlation works
@@ -4371,6 +4963,7 @@ struct DeviceMenuItemView {
         nc.addObserver(self, selector: #selector(onSystemWake), name: NSWorkspace.didWakeNotification, object: nil)
 
         let dnc = DistributedNotificationCenter.default
+        dnc.addObserver(self, selector: #selector(onScreenLocked), name: NSNotification.Name(rawValue: "com.apple.screenIsLocked"), object: nil)
         dnc.addObserver(self, selector: #selector(onUnlock), name: NSNotification.Name(rawValue: "com.apple.screenIsUnlocked"), object: nil)
         dnc.addObserver(self, selector: #selector(onScreensaverStart), name: NSNotification.Name(rawValue: "com.apple.screensaver.didstart"), object: nil)
         dnc.addObserver(self, selector: #selector(onScreensaverStop), name: NSNotification.Name(rawValue: "com.apple.screensaver.didstop"), object: nil)
@@ -4403,6 +4996,8 @@ struct DeviceMenuItemView {
             self?.handleGlobalHotKey(action)
         }
         hotKeyManager.start()
+        startPowerSourceMonitoringIfNeeded()
+        exportExternalStatusIfNeeded(force: true)
         updateStatusBarAppearance()
         AppLogger.shared.log(.system, "BLEUnlock 启动完成（监控设备 \(ble.monitoredUUIDs.count) 台，解锁=\(ble.unlockRSSI) dBm，锁定=\(ble.lockRSSI) dBm，延迟=\(Int(ble.proximityTimeout))s）")
 
@@ -4412,12 +5007,151 @@ struct DeviceMenuItemView {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleExternalURL(url)
+        }
+    }
+
+    func handleExternalURL(_ url: URL) {
+        guard let action = BLEUnlockURLAction.parse(url) else {
+            AppLogger.shared.log(.system, "忽略未知 URL 指令：\(url.absoluteString)")
+            return
+        }
+        AppLogger.shared.log(.system, "收到外部 URL 指令：\(url.absoluteString)")
+        switch action {
+        case .lock:
+            lockNow()
+        case .pause(let minutes):
+            if let mins = minutes {
+                pauseAutoLock(duration: mins > 0 ? TimeInterval(mins * 60) : nil)
+                if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                    let subtitle = mins > 0
+                        ? String(format: t("ui_pause_remaining_mins"), mins)
+                        : t("ui_pause_indefinite_short")
+                    ui.showStatusToast(symbol: "pause.circle.fill", isGreen: false, title: t("ui_pause_banner_title"), subtitle: subtitle)
+                }
+            } else {
+                let preset = defaultPausePreset()
+                pauseAutoLock(duration: preset.durationSeconds)
+            }
+        case .resume:
+            if autoLockPaused {
+                resumeAutoLock()
+                if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                    ui.showStatusToast(symbol: "play.circle.fill", isGreen: true, title: t("ui_toast_autolock_resumed_title"), subtitle: t("ui_toast_autolock_resumed_subtitle"))
+                }
+            }
+        case .togglePause:
+            togglePauseAutoLock(showHUD: true)
+        case .openLogs:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openDiagnosticLogs()
+            }
+        case .openSettings:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openSettings(tab: .proximity)
+            }
+        case .togglePopover:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.togglePopover(relativeTo: statusItem.button, triggeredByHotKey: true)
+            }
+        case .runScript(let name):
+            let matched = customScripts().first {
+                $0.displayName.caseInsensitiveCompare(name) == .orderedSame
+                    || $0.path.caseInsensitiveCompare(name) == .orderedSame
+            }
+            if let item = matched {
+                _ = testCustomScript(at: item.path, id: item.id)
+                if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                    ui.showStatusToast(
+                        symbol: "terminal.fill",
+                        isGreen: true,
+                        title: t("ui_url_script_triggered"),
+                        subtitle: item.displayName
+                    )
+                }
+            } else {
+                AppLogger.shared.log(.system, "URL 指令未找到匹配脚本：\(name)")
+            }
+        case .passive(let enabled):
+            let target = enabled ?? !prefs.bool(forKey: "passiveMode")
+            setPassiveModeValue(target)
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.showStatusToast(
+                    symbol: target ? "eye.fill" : "lock.shield.fill",
+                    isGreen: !target,
+                    title: target ? t("ui_toast_passive_on_title") : t("ui_toast_passive_off_title"),
+                    subtitle: target ? t("ui_toast_passive_on_subtitle") : t("ui_toast_passive_off_subtitle")
+                )
+            }
+        case .webdavBackup:
+            let cfg = webDAVConfig()
+            guard !cfg.serverURL.isEmpty else { return }
+            uploadBackupToWebDAV(config: cfg, passwordInput: "", passphraseInput: "") { [weak self] result in
+                guard let self = self else { return }
+                if #available(macOS 12.0, *), let ui = self.modernUI as? ModernUIController {
+                    switch result {
+                    case .success:
+                        ui.showStatusToast(symbol: "icloud.and.arrow.up.fill", isGreen: true, title: t("ui_webdav_upload_ok"), subtitle: cfg.normalizedFileName)
+                    case .failure(let err):
+                        ui.showStatusToast(symbol: "exclamationmark.icloud.fill", isGreen: false, title: t("ui_webdav_upload_failed"), subtitle: err.localizedDescription)
+                    }
+                }
+            }
+        case .profile(let name):
+            activateManualWiFiProfile(name: name)
+        case .openScripts:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openCustomScriptsDialog()
+            }
+        case .openNotifications:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openEventNotificationsDialog()
+            }
+        case .openActivityHistory:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openActivityHistoryDialog()
+            }
+        case .openCalibration:
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.openCalibrationWizardDialog()
+            }
+        case .exportStatus:
+            exportExternalStatusIfNeeded(force: true)
+            if let url = externalStatusFileURL(),
+               let text = try? String(contentsOf: url, encoding: .utf8) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+                ui.showStatusToast(
+                    symbol: "doc.text.fill",
+                    isGreen: true,
+                    title: t("ui_status_exported_toast"),
+                    subtitle: "status.json"
+                )
+            }
+        }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshPermissionRecovery()
         hotKeyManager.refreshFallbackMonitors()
     }
     
     func applicationWillTerminate(_ aNotification: Notification) {
+        if let monitor = editKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            editKeyMonitor = nil
+        }
+        webDAVAutoBackupWorkItem?.cancel()
+        webDAVAutoBackupWorkItem = nil
+        wifiProfileTimer?.invalidate()
+        wifiProfileTimer = nil
+        powerSourceMonitor?.stop()
+        powerSourceMonitor = nil
+        stopAllRunningScripts()
         hotKeyManager.unregisterAll()
         autoLockPauseTimer?.invalidate()
         autoLockPauseTimer = nil
