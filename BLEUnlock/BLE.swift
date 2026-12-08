@@ -1073,7 +1073,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         monitoredUUIDs = updatedUUIDs
         UserDefaults.standard.set(monitoredUUIDs.map { $0.uuidString }, forKey: "devices")
         macInheritLog(" remapMonitoredUUID: \(oldUUID) -> \(newUUID)")
-        print("Remapped monitoring from \(oldUUID) to \(newUUID)")
+        bleDebugLog("Remapped monitoring from \(oldUUID) to \(newUUID)")
         return true
     }
 
@@ -1092,6 +1092,10 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var thresholdRSSI = -70
     /// Optional per-device RSSI calibration offset provider (in dBm, e.g. +10 for AirPods).
     var rssiOffsetProvider: ((UUID) -> Int)?
+    /// Optional per-device proximity role provider (both / unlockOnly / lockOnly).
+    var deviceRoleProvider: ((UUID) -> DeviceRole)?
+    /// Optional callback invoked when a monitored device observes a calibrated RSSI sample.
+    var onCalibratedRSSI: ((UUID, Int) -> Void)?
     var lastAuthorizationRefreshAt = 0.0
     let minimumAuthorizationRefreshInterval = 2.0
     var monitoringSuspended = false
@@ -1132,7 +1136,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         let now = Date().timeIntervalSince1970
         guard now - lastAuthorizationRefreshAt >= minimumAuthorizationRefreshInterval else { return }
         lastAuthorizationRefreshAt = now
-        print("Refreshing Bluetooth authorization state")
+        bleDebugLog("Refreshing Bluetooth authorization state")
         centralMgr.stopScan()
         centralMgr.delegate = nil
         centralMgr = CBCentralManager(delegate: self, queue: nil)
@@ -1298,25 +1302,34 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         updateAggregatePresence(reason: "logic")
     }
 
+    func role(for uuid: UUID) -> DeviceRole {
+        deviceRoleProvider?(uuid) ?? .both
+    }
+
     func updateAggregatePresence(reason: String, device: UUID? = nil, deviceRSSI: Int? = nil, notify: Bool = true) {
         let states = monitoredUUIDs.compactMap { monitoredStates[$0] }
+        let unlockStates = states.filter { role(for: $0.uuid).allowsUnlock }
+        let lockStates = states.filter { role(for: $0.uuid).allowsLock }
         let newPresence: Bool
         let newShouldLock: Bool
-        if states.isEmpty {
+        if unlockStates.isEmpty {
             newPresence = false
-            newShouldLock = false
         } else {
             switch unlockDeviceLogic {
             case .anyClose:
-                newPresence = states.contains(where: { $0.presence })
+                newPresence = unlockStates.contains(where: { $0.presence })
             case .allClose:
-                newPresence = states.allSatisfy { $0.presence }
+                newPresence = unlockStates.allSatisfy { $0.presence }
             }
+        }
+        if lockStates.isEmpty {
+            newShouldLock = false
+        } else {
             switch lockDeviceLogic {
             case .allAway:
-                newShouldLock = states.allSatisfy { !$0.presence }
+                newShouldLock = lockStates.allSatisfy { !$0.presence }
             case .anyAway:
-                newShouldLock = states.contains(where: { !$0.presence })
+                newShouldLock = lockStates.contains(where: { !$0.presence })
             }
         }
         guard newPresence != presence || newShouldLock != shouldLock else { return }
@@ -1336,7 +1349,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func hasStableUnlockEvidence() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        let states = monitoredUUIDs.compactMap { monitoredStates[$0] }
+        let states = monitoredUUIDs.compactMap { monitoredStates[$0] }.filter { role(for: $0.uuid).allowsUnlock }
         guard !states.isEmpty else { return false }
         switch unlockDeviceLogic {
         case .anyClose: return states.contains { $0.evidence.isStablyClose(now: now) }
@@ -1346,14 +1359,20 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func hasFreshWeakEvidence() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        return monitoredUUIDs.compactMap { monitoredStates[$0] }.contains {
-            $0.evidence.isWeak(now: now, delay: 0)
-        }
+        return monitoredUUIDs.compactMap { monitoredStates[$0] }
+            .filter { role(for: $0.uuid).allowsLock }
+            .contains {
+                $0.evidence.isWeak(now: now, delay: 0)
+            }
     }
 
     func automaticLockReason(idleSeconds: TimeInterval, protectWhileActive: Bool) -> ProximityLockReason? {
-        AutomaticLockSafety.reason(
-            evidence: monitoredUUIDs.compactMap { monitoredStates[$0]?.evidence },
+        let lockEvidences = monitoredUUIDs
+            .filter { role(for: $0).allowsLock }
+            .compactMap { monitoredStates[$0]?.evidence }
+        guard !lockEvidences.isEmpty else { return nil }
+        return AutomaticLockSafety.reason(
+            evidence: lockEvidences,
             requireAllAway: lockDeviceLogic == .allAway,
             now: ProcessInfo.processInfo.systemUptime, idleSeconds: idleSeconds,
             awayDelay: proximityTimeout, signalTimeout: signalTimeout,
@@ -1364,7 +1383,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         state.signalTimer?.invalidate()
         state.signalTimer = Timer.scheduledTimer(withTimeInterval: signalTimeout, repeats: false, block: { [weak self, weak state] _ in
             guard let self = self, let state = state else { return }
-            print("Device \(state.uuid) is lost")
+            bleDebugLog("Device \(state.uuid) is lost")
             let lastRSSI = state.lastRSSI
             state.lastRSSI = nil
             state.activeModeTimer?.invalidate()
@@ -1388,14 +1407,14 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            print("Bluetooth powered on")
+            bleDebugLog("Bluetooth powered on")
             lastAuthorizationRefreshAt = 0
             if !monitoringSuspended && !monitoredStates.values.contains(where: { $0.active }) {
                 scanForPeripherals()
             }
             powerWarn = false
         case .poweredOff:
-            print("Bluetooth powered off")
+            bleDebugLog("Bluetooth powered off")
             lastAuthorizationRefreshAt = 0
             for state in monitoredStates.values {
                 state.invalidateTimers()
@@ -1431,11 +1450,12 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                                      lockRSSI: lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI),
               let estimatedRSSI = state.evidence.filteredRSSI else { return }
         state.lastRSSI = estimatedRSSI
+        onCalibratedRSSI?(state.uuid, estimatedRSSI)
         updateAggregateRSSI()
 
         if state.evidence.isStablyClose(now: now) {
             if !state.presence {
-                print("Device \(state.uuid) is stably close")
+                bleDebugLog("Device \(state.uuid) is stably close")
                 state.presence = true
                 updateAggregatePresence(reason: "close", device: state.uuid, deviceRSSI: effectiveRSSI)
             } else if !wasStablyClose {
@@ -1447,7 +1467,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if estimatedRSSI >= (lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI) {
             if let timer = state.proximityTimer {
                 timer.invalidate()
-                print("Proximity timer canceled for \(state.uuid)")
+                bleDebugLog("Proximity timer canceled for \(state.uuid)")
                 state.proximityTimer = nil
             }
         } else if state.presence && state.proximityTimer == nil {
@@ -1457,7 +1477,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 // A weak sample followed by silence does not prove continued distance.
                 guard state.evidence.isWeak(now: ProcessInfo.processInfo.systemUptime,
                                             delay: self.proximityTimeout) else { return }
-                print("Device \(state.uuid) is away")
+                bleDebugLog("Device \(state.uuid) is away")
                 let lastRSSI = state.lastRSSI
                 state.presence = false
                 self.updateAggregatePresence(reason: "away", device: state.uuid, deviceRSSI: lastRSSI)
@@ -1465,7 +1485,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if let timer = state.proximityTimer {
                 RunLoop.main.add(timer, forMode: .common)
             }
-            print("Proximity timer started for \(state.uuid)")
+            bleDebugLog("Proximity timer started for \(state.uuid)")
         } else if !state.presence && shouldLock {
             // Re-arm automatic lock checks if shouldLock is already true and fresh weak evidence
             // arrives after a previous timer stopped during a temporary advertising gap.
@@ -1500,6 +1520,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 }
             }
         }
+        updateAggregatePresence(reason: "threshold", notify: true)
         if shouldLock {
             delegate?.updatePresence(shouldUnlock: presence, shouldLock: shouldLock, reason: "threshold", device: nil, deviceRSSI: nil)
         }
@@ -1734,13 +1755,13 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         }
 
         guard p.state == .disconnected else { return }
-        print("Connecting \(state.uuid)")
+        bleDebugLog("Connecting \(state.uuid)")
         centralMgr.connect(p, options: nil)
         state.connectionTimer?.invalidate()
         state.connectionTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false, block: { [weak self, weak state, weak p] _ in
             guard let self = self, let state = state, let p = p else { return }
             if p.state == .connecting {
-                print("Connection timeout \(state.uuid)")
+                bleDebugLog("Connection timeout \(state.uuid)")
                 self.centralMgr.cancelPeripheralConnection(p)
             }
         })
@@ -1844,7 +1865,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                             macInheritLog(" Name-MAC collision while monitored device is visible: keeping \(peripheral.identifier.uuidString) for model probe")
                         } else {
                             macInheritLog(" Merge-deferred(skip): old-uuid=\(matchedDevice.uuid.uuidString) still visible, new-uuid=\(peripheral.identifier.uuidString)")
-                            print("MAC correlation deferred (old still visible): \(matchedDevice.uuid.uuidString) → \(peripheral.identifier.uuidString) — skipping")
+                            bleDebugLog("MAC correlation deferred (old still visible): \(matchedDevice.uuid.uuidString) → \(peripheral.identifier.uuidString) — skipping")
                             mergedViaMAC = true
                         }
                     } else if matchedDevice.isVisible && macFromNameLookup {
@@ -1860,7 +1881,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                         device.macAddr = matchedDevice.macAddr ?? resolvedMAC
                         device.blName = matchedDevice.blName
                         device.ingestAdvertisementData(advertisementData)
-                        print("MAC correlation: merged UUID \(matchedDevice.uuid.uuidString) → \(peripheral.identifier.uuidString)")
+                        bleDebugLog("MAC correlation: merged UUID \(matchedDevice.uuid.uuidString) → \(peripheral.identifier.uuidString)")
                         
                         // Remap monitoring if needed
                         let didRemap = remapMonitoredUUID(from: matchedDevice.uuid, to: peripheral.identifier, peripheral: peripheral)
@@ -1907,11 +1928,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                         // Defer if old UUID still visible and monitored (same logic as discover:merged)
                         if isMonitoring(uuid: matched.uuid) && matched.isVisible {
                             macInheritLog(" Late-correlation(new)-deferred: old-uuid=\(matched.uuid.uuidString) still visible")
-                            print("Late correlation (new) deferred (old still visible): \(matched.uuid.uuidString)")
+                            bleDebugLog("Late correlation (new) deferred (old still visible): \(matched.uuid.uuidString)")
                             // Device is already cached in devices with MAC; suppress from menu.
                         } else {
                             macInheritLog(" Late-correlation(new): merging \(peripheral.identifier.uuidString) -> \(matched.uuid.uuidString)")
-                            print("Late correlation: merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
+                            bleDebugLog("Late correlation: merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
                             let dr = remapMonitoredUUID(from: matched.uuid, to: peripheral.identifier, peripheral: peripheral)
                             devices.removeValue(forKey: matched.uuid)
                             DispatchQueue.main.async { [weak self] in
@@ -1945,7 +1966,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                     if !isMonitoring(uuid: matched.uuid) || !matched.isVisible {
                         // Old UUID is either unmonitored or invisible → safe to merge + remap
                         macInheritLog(" Late-correlation(update): merging \(peripheral.identifier.uuidString) -> \(matched.uuid.uuidString)")
-                        print("Late correlation (update): merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
+                        bleDebugLog("Late correlation (update): merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
                         let dr = remapMonitoredUUID(from: matched.uuid, to: peripheral.identifier, peripheral: peripheral)
                         devices.removeValue(forKey: matched.uuid)
                         didLateCorrelate = true
@@ -1955,7 +1976,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                         }
                     } else if !hadMAC {
                         macInheritLog(" Late-correlation(update)-deferred: old-uuid=\(matched.uuid.uuidString) still visible")
-                        print("Late correlation (update) deferred (old still visible): \(matched.uuid.uuidString)")
+                        bleDebugLog("Late correlation (update) deferred (old still visible): \(matched.uuid.uuidString)")
                     }
                 }
                 if !didLateCorrelate {
@@ -1986,7 +2007,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         if let state = monitoredState(for: peripheral), !passiveMode {
-            print("Connected \(state.uuid)")
+            bleDebugLog("Connected \(state.uuid)")
             state.connectionTimer?.invalidate()
             state.connectionTimer = nil
             peripheral.readRSSI()
@@ -2022,11 +2043,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         state.lastReadAt = Date().timeIntervalSince1970
 
         if state.activeModeTimer == nil && !passiveMode {
-            print("Entering active mode for \(state.uuid)")
+            bleDebugLog("Entering active mode for \(state.uuid)")
             state.activeModeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self, weak state, weak peripheral] _ in
                 guard let self = self, let state = state, let peripheral = peripheral else { return }
                 if Date().timeIntervalSince1970 > state.lastReadAt + 10 {
-                    print("Falling back to passive mode for \(state.uuid)")
+                    bleDebugLog("Falling back to passive mode for \(state.uuid)")
                     self.centralMgr.cancelPeripheralConnection(peripheral)
                     state.activeModeTimer?.invalidate()
                     state.activeModeTimer = nil

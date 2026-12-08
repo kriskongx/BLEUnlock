@@ -13,7 +13,6 @@ private let lastUpdateCheckKey = "lastUpdateCheck.\(RepositoryLinks.repository)"
 private let INTERVAL = 24.0 * 60 * 60
 private var notified = false
 private var lastCheckAt = UserDefaults.standard.double(forKey: lastUpdateCheckKey)
-private let autoCheckUpdatesKey = "autoCheckUpdates"
 private let pendingUpdateVersionKey = "pendingUpdateVersion"
 private let pendingUpdateDownloadURLKey = "pendingUpdateDownloadURL"
 private let pendingUpdateReleaseURLKey = "pendingUpdateReleaseURL"
@@ -74,7 +73,7 @@ func pendingUpdate() -> PendingUpdate? {
     }
 
     if let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-       normalizedVersion(currentVersion) == normalizedVersion(version) {
+       !SemVerComparator.isNewer(remote: version, than: currentVersion) {
         clearPendingUpdate()
         return nil
     }
@@ -106,24 +105,32 @@ private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void
     request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     let task = URLSession.shared.dataTask(with: request) { data, _, error in
         if let error {
-            completion?(.failure(error.localizedDescription))
+            DispatchQueue.main.async {
+                completion?(.failure(error.localizedDescription))
+            }
             return
         }
 
         guard let data else {
-            completion?(.failure("No response data"))
+            DispatchQueue.main.async {
+                completion?(.failure("No response data"))
+            }
             return
         }
 
         guard let releaseInfo = parseReleaseInfo(from: data) else {
-            completion?(.failure("Invalid GitHub release response"))
+            DispatchQueue.main.async {
+                completion?(.failure("Invalid GitHub release response"))
+            }
             return
         }
 
-        lastCheckAt = NSDate().timeIntervalSince1970
-        UserDefaults.standard.set(lastCheckAt, forKey: lastUpdateCheckKey)
-        let result = compareVersions(releaseInfo: releaseInfo, shouldNotify: !force)
-        completion?(result)
+        DispatchQueue.main.async {
+            lastCheckAt = Date().timeIntervalSince1970
+            UserDefaults.standard.set(lastCheckAt, forKey: lastUpdateCheckKey)
+            let result = compareVersions(releaseInfo: releaseInfo, shouldNotify: !force)
+            completion?(result)
+        }
     }
     task.resume()
 }
@@ -149,20 +156,12 @@ private func parseReleaseInfo(from data: Data) -> ReleaseInfo? {
     return ReleaseInfo(version: version, releaseURL: releaseURL, assets: assets)
 }
 
-private func normalizedVersion(_ version: String) -> String {
-    let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.lowercased().hasPrefix("v") {
-        return String(trimmed.dropFirst())
-    }
-    return trimmed
-}
-
 private func compareVersions(releaseInfo: ReleaseInfo, shouldNotify: Bool) -> UpdateCheckResult {
     guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
         return .failure("Missing app version")
     }
 
-    if normalizedVersion(version) != normalizedVersion(releaseInfo.version) {
+    if SemVerComparator.isNewer(remote: releaseInfo.version, than: version) {
         if shouldNotify {
             notifyUpdateAvailable()
             notified = true
