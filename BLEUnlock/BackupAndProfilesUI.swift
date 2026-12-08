@@ -924,6 +924,7 @@ struct ActivityHistoryManagerView: View {
 struct WiFiProfilesManagerView: View {
     @ObservedObject var store: BLEUnlockUIStore
     @State private var editingProfile: WiFiProfile? = nil
+    @State private var draggingProfileID: UUID? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -990,8 +991,15 @@ struct WiFiProfilesManagerView: View {
                     VStack(spacing: 9) {
                         ForEach(store.wifiProfiles) { profile in
                             let isActive = store.activeWiFiProfileName == profile.name
+                            let isDragging = draggingProfileID == profile.id
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
+                                    if store.wifiProfiles.count > 1 {
+                                        Image(systemName: "line.3.horizontal")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundColor(.secondary.opacity(0.65))
+                                            .frame(width: 14)
+                                    }
                                     Toggle("", isOn: Binding(
                                         get: { profile.enabled },
                                         set: { val in
@@ -1045,14 +1053,35 @@ struct WiFiProfilesManagerView: View {
                                 .padding(.leading, 24)
                             }
                             .padding(11)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isDragging ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.045)))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(isActive ? Color.green.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                                    .strokeBorder(isDragging ? Color.accentColor.opacity(0.45) : (isActive ? Color.green.opacity(0.4) : Color.primary.opacity(0.08)), lineWidth: isDragging ? 1.0 : 0.75)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .opacity(isDragging ? 0.85 : 1.0)
+                            .onDrag {
+                                draggingProfileID = profile.id
+                                return NSItemProvider(object: profile.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: ListReorderDropDelegate(
+                                    targetID: profile.id,
+                                    draggingID: $draggingProfileID,
+                                    ids: store.wifiProfiles.map(\.id),
+                                    onMove: { fromIndex, toIndex in
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            store.moveWiFiProfile(from: fromIndex, to: toIndex)
+                                        }
+                                    }
+                                )
                             )
                         }
                     }
+                    .padding(.vertical, 2)
                 }
+                .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingProfileID))
             }
         }
         .padding(18)
@@ -1102,6 +1131,15 @@ struct WiFiProfilesManagerView: View {
                             var list = binding.wrappedValue.ssids
                             list.removeAll { $0.caseInsensitiveCompare(ssid) == .orderedSame }
                             binding.wrappedValue.ssids = list
+                        },
+                        onMove: { fromIndex, toIndex in
+                            var list = binding.wrappedValue.ssids
+                            guard fromIndex >= 0, fromIndex < list.count,
+                                  toIndex >= 0, toIndex < list.count,
+                                  fromIndex != toIndex else { return }
+                            let moved = list.remove(at: fromIndex)
+                            list.insert(moved, at: toIndex)
+                            binding.wrappedValue.ssids = list
                         }
                     )
                     SettingsRowDivider()
@@ -1148,12 +1186,13 @@ struct WiFiProfilesManagerView: View {
                             set: { binding.wrappedValue.unlockModeRaw = $0.isEmpty ? nil : $0 }
                         )) {
                             Text(t("ui_profiles_keep_default")).tag("")
+                            Text(t("ui_unlock_mode_adaptive")).tag(ProximityUnlockMode.adaptive.rawValue)
                             Text(t("ui_unlock_mode_password")).tag(ProximityUnlockMode.password.rawValue)
                             Text(t("ui_unlock_mode_watch")).tag(ProximityUnlockMode.appleWatch.rawValue)
                             Text(t("ui_unlock_mode_wake_only")).tag(ProximityUnlockMode.wakeOnly.rawValue)
                         }
                         .labelsHidden()
-                        .frame(width: 140)
+                        .frame(width: 162)
                         Spacer()
                     }
                     SettingsRowDivider()

@@ -42,6 +42,8 @@ extension AppDelegate {
             wakeOnProximity: prefs.bool(forKey: "wakeOnProximity"),
             wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
             triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
+            adaptiveUnlockFallback: prefs.bool(forKey: adaptiveUnlockFallbackKey),
+            adaptiveWatchFallbackSeconds: adaptiveWatchFallbackSeconds(),
             pauseNowPlaying: prefs.bool(forKey: "pauseItunes"),
             muteAudioOnLock: isMuteAudioOnLockEnabled(),
             useScreensaver: prefs.bool(forKey: "screensaver"),
@@ -108,6 +110,10 @@ extension AppDelegate {
         setWakeOnProximityValue(cfg.wakeOnProximity)
         setWakeWithoutUnlockingValue(cfg.wakeWithoutUnlocking)
         setTriggerWatchUnlockValue(cfg.triggerWatchUnlock)
+        setAdaptiveUnlockFallbackValue(cfg.adaptiveUnlockFallback ?? false)
+        if let fallbackSec = cfg.adaptiveWatchFallbackSeconds {
+            setAdaptiveWatchFallbackSeconds(fallbackSec)
+        }
         setPauseNowPlayingValue(cfg.pauseNowPlaying)
         setMuteAudioOnLock(cfg.muteAudioOnLock)
         setUseScreensaverValue(cfg.useScreensaver)

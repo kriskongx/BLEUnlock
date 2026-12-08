@@ -7,28 +7,84 @@ import Security
 // MARK: - Proximity Unlock Mode
 
 enum ProximityUnlockMode: String, CaseIterable, Identifiable, Codable {
+    case adaptive
     case password
     case appleWatch
     case wakeOnly
 
     var id: String { rawValue }
 
-    static func from(wakeWithoutUnlocking: Bool, triggerWatchUnlock: Bool) -> ProximityUnlockMode {
+    static func from(
+        wakeWithoutUnlocking: Bool,
+        triggerWatchUnlock: Bool,
+        adaptiveWatchFallback: Bool = false
+    ) -> ProximityUnlockMode {
+        if adaptiveWatchFallback {
+            return .adaptive
+        }
         if wakeWithoutUnlocking {
             return triggerWatchUnlock ? .appleWatch : .wakeOnly
         }
         return .password
     }
 
-    var flags: (wakeWithoutUnlocking: Bool, triggerWatchUnlock: Bool) {
+    var flags: (wakeWithoutUnlocking: Bool, triggerWatchUnlock: Bool, adaptiveWatchFallback: Bool) {
         switch self {
+        case .adaptive:
+            return (true, true, true)
         case .password:
-            return (false, false)
+            return (false, false, false)
         case .appleWatch:
-            return (true, true)
+            return (true, true, false)
         case .wakeOnly:
-            return (true, false)
+            return (true, false, false)
         }
+    }
+
+    var usesWatchUnlock: Bool {
+        self == .appleWatch || self == .adaptive
+    }
+
+    var requiresAccessibility: Bool {
+        self != .wakeOnly
+    }
+}
+
+// MARK: - Adaptive Unlock Fallback Policy
+
+enum AdaptiveUnlockPolicy {
+    static let defaultFallbackDelaySeconds: Int = 4
+    static let supportedFallbackDelayOptions: [Int] = [3, 4, 5, 6, 8]
+
+    enum Decision: Equatable {
+        case waitForWatch(remaining: TimeInterval)
+        case fallbackToPassword
+        case skipNoPassword
+        case stop
+    }
+
+    static func clampedFallbackDelay(_ seconds: Int) -> Int {
+        guard seconds > 0 else { return defaultFallbackDelaySeconds }
+        return max(3, min(10, seconds))
+    }
+
+    static func evaluateFallback(
+        mode: ProximityUnlockMode,
+        screenLocked: Bool,
+        elapsedSinceFirstWatchTrigger: TimeInterval,
+        fallbackDelaySeconds: Int,
+        hasStoredPassword: Bool,
+        alreadyFellBack: Bool
+    ) -> Decision {
+        guard mode == .adaptive, screenLocked, !alreadyFellBack else {
+            return .stop
+        }
+        let targetDelay = TimeInterval(clampedFallbackDelay(fallbackDelaySeconds))
+        let remaining = targetDelay - max(0, elapsedSinceFirstWatchTrigger)
+        if remaining > 0.05 {
+            return .waitForWatch(remaining: remaining)
+        }
+        return hasStoredPassword ? .fallbackToPassword : .skipNoPassword
     }
 }
 
@@ -345,6 +401,8 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var wakeOnProximity: Bool
     var wakeWithoutUnlocking: Bool
     var triggerWatchUnlock: Bool
+    var adaptiveUnlockFallback: Bool? = nil
+    var adaptiveWatchFallbackSeconds: Int? = nil
     var pauseNowPlaying: Bool
     var muteAudioOnLock: Bool
     var useScreensaver: Bool
@@ -2091,6 +2149,7 @@ struct BaseProfileSnapshot: Codable, Equatable {
     var lockDelay: Int
     var wakeWithoutUnlocking: Bool
     var triggerWatchUnlock: Bool
+    var adaptiveUnlockFallback: Bool? = nil
     var intrudedOnlyWhenAway: Bool
 }
 
@@ -2322,8 +2381,13 @@ enum BackupDiffBuilder {
             (val <= -100 || val > 0) ? offText : "\(val) dBm"
         }
 
-        func unlockModeLabel(wakeNoUnlock: Bool, watch: Bool) -> String {
-            switch ProximityUnlockMode.from(wakeWithoutUnlocking: wakeNoUnlock, triggerWatchUnlock: watch) {
+        func unlockModeLabel(wakeNoUnlock: Bool, watch: Bool, adaptive: Bool?) -> String {
+            switch ProximityUnlockMode.from(
+                wakeWithoutUnlocking: wakeNoUnlock,
+                triggerWatchUnlock: watch,
+                adaptiveWatchFallback: adaptive ?? false
+            ) {
+            case .adaptive: return loc("ui_unlock_mode_adaptive", "Adaptive (Watch → Password)")
             case .password: return loc("ui_unlock_mode_password", "Password")
             case .appleWatch: return loc("ui_unlock_mode_watch", "Apple Watch")
             case .wakeOnly: return loc("ui_unlock_mode_wake_only", "Wake Only")
@@ -2346,8 +2410,8 @@ enum BackupDiffBuilder {
         compare(catProx, loc("passive_mode", "Passive Mode"), current.passiveMode ? onText : offText, incoming.passiveMode ? onText : offText)
 
         compare(catBeh, loc("ui_unlock_mode_title", "Unlock Mode"),
-                unlockModeLabel(wakeNoUnlock: current.wakeWithoutUnlocking, watch: current.triggerWatchUnlock),
-                unlockModeLabel(wakeNoUnlock: incoming.wakeWithoutUnlocking, watch: incoming.triggerWatchUnlock))
+                unlockModeLabel(wakeNoUnlock: current.wakeWithoutUnlocking, watch: current.triggerWatchUnlock, adaptive: current.adaptiveUnlockFallback),
+                unlockModeLabel(wakeNoUnlock: incoming.wakeWithoutUnlocking, watch: incoming.triggerWatchUnlock, adaptive: incoming.adaptiveUnlockFallback))
         compare(catBeh, loc("ui_trusted_wifi_section", "Trusted Wi-Fi"),
                 "\(current.trustedWiFiSSIDs.count)", "\(incoming.trustedWiFiSSIDs.count)")
         compare(catBeh, loc("ui_schedule_row_title", "Active Schedule"),

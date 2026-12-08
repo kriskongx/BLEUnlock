@@ -405,6 +405,11 @@
 "ui_toast_passive_on_title" = "Passive Mode On";
 "ui_toast_rescan_subtitle" = "Refreshing nearby Bluetooth devices";
 "ui_toast_rescan_title" = "Bluetooth Rescan Triggered";
+"ui_adaptive_fallback_delay_caption" = "Auto-type saved password if still locked after this wait";
+"ui_adaptive_fallback_delay_title" = "Fallback Wait for Watch";
+"ui_adaptive_missing_password_hint" = "No saved password yet — password fallback will be skipped until set";
+"ui_unlock_mode_adaptive" = "Adaptive (Watch)";
+"ui_unlock_mode_adaptive_caption" = "Try Apple Watch unlock first, then fall back to saved password if unavailable";
 "ui_unlock_mode_password" = "Auto Password";
 "ui_unlock_mode_password_caption" = "Automatically type saved password when near";
 "ui_unlock_mode_title" = "Proximity Unlock Mode";

@@ -93,6 +93,8 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var wakeOnProximity: Bool = false
     @Published var wakeWithoutUnlocking: Bool = false
     @Published var triggerWatchUnlock: Bool = false
+    @Published var adaptiveUnlockFallback: Bool = false
+    @Published var adaptiveWatchFallbackSeconds: Int = AdaptiveUnlockPolicy.defaultFallbackDelaySeconds
     @Published var pauseNowPlaying: Bool = false
     @Published var muteAudioOnLock: Bool = false
     @Published var useScreensaver: Bool = false
@@ -403,6 +405,8 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.wakeOnProximity, to: app.prefs.bool(forKey: "wakeOnProximity"))
         setIfChanged(\.wakeWithoutUnlocking, to: app.prefs.bool(forKey: "wakeWithoutUnlocking"))
         setIfChanged(\.triggerWatchUnlock, to: app.prefs.bool(forKey: "triggerWatchUnlock"))
+        setIfChanged(\.adaptiveUnlockFallback, to: app.prefs.bool(forKey: adaptiveUnlockFallbackKey))
+        setIfChanged(\.adaptiveWatchFallbackSeconds, to: app.adaptiveWatchFallbackSeconds())
         setIfChanged(\.pauseNowPlaying, to: app.prefs.bool(forKey: "pauseItunes"))
         setIfChanged(\.muteAudioOnLock, to: app.isMuteAudioOnLockEnabled())
         setIfChanged(\.useScreensaver, to: app.prefs.bool(forKey: "screensaver"))
@@ -556,6 +560,11 @@ final class BLEUnlockUIStore: ObservableObject {
         refreshNow()
     }
 
+    func moveIgnoredAssertionProcess(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveIgnoredAssertionProcess(from: sourceIndex, to: destinationIndex)
+        refreshNow()
+    }
+
     func calibrateUnlockThresholdToCurrentRSSI() {
         _ = appDelegate?.calibrateUnlockThresholdToCurrentRSSI()
         refreshNow()
@@ -644,6 +653,11 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func removeAppLockGuardRule(id: UUID) {
         appDelegate?.removeAppLockGuardRule(id: id)
+        refreshNow()
+    }
+
+    func moveAppLockGuardRule(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveAppLockGuardRule(from: sourceIndex, to: destinationIndex)
         refreshNow()
     }
 
@@ -750,6 +764,11 @@ final class BLEUnlockUIStore: ObservableObject {
         refreshNow()
     }
 
+    func moveWiFiProfile(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveWiFiProfile(from: sourceIndex, to: destinationIndex)
+        refreshNow()
+    }
+
     func activateManualWiFiProfile(name: String?) {
         appDelegate?.activateManualWiFiProfile(name: name)
         refreshNow()
@@ -777,6 +796,11 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func removeEventNotificationChannel(id: UUID) {
         appDelegate?.removeEventNotificationChannel(id: id)
+        refreshNow()
+    }
+
+    func moveEventNotificationChannel(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveEventNotificationChannel(from: sourceIndex, to: destinationIndex)
         refreshNow()
     }
 
@@ -822,6 +846,11 @@ final class BLEUnlockUIStore: ObservableObject {
         refreshNow()
     }
 
+    func moveTrustedWiFi(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveTrustedWiFi(from: sourceIndex, to: destinationIndex)
+        refreshNow()
+    }
+
     func setCustomScriptEnabled(_ enabled: Bool) {
         appDelegate?.setCustomScriptEnabled(enabled)
         refreshNow()
@@ -839,6 +868,11 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func removeCustomScriptItem(id: UUID) {
         appDelegate?.removeCustomScriptItem(id: id)
+        refreshNow()
+    }
+
+    func moveCustomScript(from sourceIndex: Int, to destinationIndex: Int) {
+        appDelegate?.moveCustomScript(from: sourceIndex, to: destinationIndex)
         refreshNow()
     }
 
@@ -1052,24 +1086,20 @@ final class BLEUnlockUIStore: ObservableObject {
     }
 
     var proximityUnlockMode: ProximityUnlockMode {
-        if !wakeWithoutUnlocking {
-            return .password
-        }
-        return triggerWatchUnlock ? .appleWatch : .wakeOnly
+        ProximityUnlockMode.from(
+            wakeWithoutUnlocking: wakeWithoutUnlocking,
+            triggerWatchUnlock: triggerWatchUnlock,
+            adaptiveWatchFallback: adaptiveUnlockFallback
+        )
     }
 
     func setProximityUnlockMode(_ mode: ProximityUnlockMode) {
-        switch mode {
-        case .password:
-            appDelegate?.setWakeWithoutUnlockingValue(false)
-            appDelegate?.setTriggerWatchUnlockValue(false)
-        case .appleWatch:
-            appDelegate?.setWakeWithoutUnlockingValue(true)
-            appDelegate?.setTriggerWatchUnlockValue(true)
-        case .wakeOnly:
-            appDelegate?.setWakeWithoutUnlockingValue(true)
-            appDelegate?.setTriggerWatchUnlockValue(false)
-        }
+        appDelegate?.setProximityUnlockMode(mode)
+        refreshNow()
+    }
+
+    func setAdaptiveWatchFallbackSeconds(_ seconds: Int) {
+        appDelegate?.setAdaptiveWatchFallbackSeconds(seconds)
         refreshNow()
     }
 
@@ -1952,6 +1982,46 @@ struct SettingsRowDivider: View {
 // MARK: - Shared Wi-Fi SSID Selector (Select / Current Wi-Fi / Manual Input)
 
 @available(macOS 12.0, *)
+struct ListReorderDropDelegate<ID: Equatable>: DropDelegate {
+    let targetID: ID
+    @Binding var draggingID: ID?
+    let ids: [ID]
+    let onMove: (Int, Int) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging = draggingID, dragging != targetID,
+              let fromIndex = ids.firstIndex(of: dragging),
+              let toIndex = ids.firstIndex(of: targetID) else {
+            return
+        }
+        onMove(fromIndex, toIndex)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
+    }
+}
+
+@available(macOS 12.0, *)
+struct DragCleanupDropDelegate<ID: Equatable>: DropDelegate {
+    @Binding var draggingID: ID?
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
+    }
+}
+
+@available(macOS 12.0, *)
 struct WiFiSSIDSelectorBlock: View {
     @ObservedObject var store: BLEUnlockUIStore
     let title: String
@@ -1961,9 +2031,11 @@ struct WiFiSSIDSelectorBlock: View {
     let onToggle: (String) -> Void
     let onAdd: (String) -> Void
     let onRemove: (String) -> Void
+    var onMove: ((Int, Int) -> Void)? = nil
 
     @State private var showManualInput: Bool = false
     @State private var manualInput: String = ""
+    @State private var draggingSSID: String? = nil
 
     private var otherSavedSSIDs: [String] {
         guard let cur = store.currentWiFiSSID, !cur.isEmpty else {
@@ -2100,6 +2172,7 @@ struct WiFiSSIDSelectorBlock: View {
                     HStack(spacing: 6) {
                         ForEach(selectedSSIDs, id: \.self) { ssid in
                             let isActive = store.currentWiFiSSID?.caseInsensitiveCompare(ssid) == .orderedSame
+                            let isDragging = draggingSSID == ssid
                             HStack(spacing: 4) {
                                 Image(systemName: "wifi")
                                     .font(.system(size: 10))
@@ -2120,11 +2193,35 @@ struct WiFiSSIDSelectorBlock: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(
-                                Capsule().fill(isActive ? Color.green.opacity(0.14) : Color.primary.opacity(0.08))
+                                Capsule().fill(isDragging ? Color.accentColor.opacity(0.22) : (isActive ? Color.green.opacity(0.14) : Color.primary.opacity(0.08)))
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(isDragging ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                            )
+                            .opacity(isDragging ? 0.8 : 1.0)
+                            .contentShape(Capsule())
+                            .onDrag {
+                                draggingSSID = ssid
+                                return NSItemProvider(object: ssid as NSString)
+                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: ListReorderDropDelegate(
+                                    targetID: ssid,
+                                    draggingID: $draggingSSID,
+                                    ids: selectedSSIDs,
+                                    onMove: { fromIndex, toIndex in
+                                        guard let onMove = onMove else { return }
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            onMove(fromIndex, toIndex)
+                                        }
+                                    }
+                                )
                             )
                         }
                     }
                 }
+                .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingSSID))
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, 8)
             }

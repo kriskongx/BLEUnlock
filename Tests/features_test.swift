@@ -257,13 +257,62 @@ struct FeatureTests {
         expect(rec.summaryLine == "Done", "summaryLine should return last non-empty line")
         expect(!rec.isRunning && !rec.isSuccess, "exitCode 1 record should report finished & failed")
 
-        // 15. ProximityUnlockMode bidirectional mapping
+        // 15. ProximityUnlockMode bidirectional mapping & AdaptiveUnlockPolicy
         expect(ProximityUnlockMode.from(wakeWithoutUnlocking: false, triggerWatchUnlock: false) == .password, "password mode mapping")
         expect(ProximityUnlockMode.from(wakeWithoutUnlocking: false, triggerWatchUnlock: true) == .password, "legacy inconsistent flags fallback to password")
         expect(ProximityUnlockMode.from(wakeWithoutUnlocking: true, triggerWatchUnlock: true) == .appleWatch, "appleWatch mode mapping")
         expect(ProximityUnlockMode.from(wakeWithoutUnlocking: true, triggerWatchUnlock: false) == .wakeOnly, "wakeOnly mode mapping")
-        expect(ProximityUnlockMode.appleWatch.flags == (true, true), "appleWatch flags round-trip")
-        expect(ProximityUnlockMode.wakeOnly.flags == (true, false), "wakeOnly flags round-trip")
+        expect(ProximityUnlockMode.from(wakeWithoutUnlocking: true, triggerWatchUnlock: true, adaptiveWatchFallback: true) == .adaptive, "adaptive mode mapping")
+        expect(ProximityUnlockMode.adaptive.flags == (true, true, true), "adaptive flags round-trip")
+        expect(ProximityUnlockMode.appleWatch.flags == (true, true, false), "appleWatch flags round-trip")
+        expect(ProximityUnlockMode.wakeOnly.flags == (true, false, false), "wakeOnly flags round-trip")
+        expect(ProximityUnlockMode.password.flags == (false, false, false), "password flags round-trip")
+        expect(ProximityUnlockMode.adaptive.usesWatchUnlock && ProximityUnlockMode.adaptive.requiresAccessibility, "adaptive mode uses Watch and requires Accessibility")
+        expect(AdaptiveUnlockPolicy.clampedFallbackDelay(0) == AdaptiveUnlockPolicy.defaultFallbackDelaySeconds, "zero delay falls back to default")
+        expect(AdaptiveUnlockPolicy.clampedFallbackDelay(1) == 3, "delay clamps minimum to 3s")
+        expect(AdaptiveUnlockPolicy.clampedFallbackDelay(20) == 10, "delay clamps maximum to 10s")
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .adaptive, screenLocked: true, elapsedSinceFirstWatchTrigger: 1.5,
+                fallbackDelaySeconds: 4, hasStoredPassword: true, alreadyFellBack: false
+            ) == .waitForWatch(remaining: 2.5),
+            "adaptive policy waits while inside Watch window"
+        )
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .adaptive, screenLocked: true, elapsedSinceFirstWatchTrigger: 4.0,
+                fallbackDelaySeconds: 4, hasStoredPassword: true, alreadyFellBack: false
+            ) == .fallbackToPassword,
+            "adaptive policy falls back to password once Watch window expires"
+        )
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .adaptive, screenLocked: true, elapsedSinceFirstWatchTrigger: 4.5,
+                fallbackDelaySeconds: 4, hasStoredPassword: false, alreadyFellBack: false
+            ) == .skipNoPassword,
+            "adaptive policy skips fallback when no password is stored"
+        )
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .adaptive, screenLocked: false, elapsedSinceFirstWatchTrigger: 4.5,
+                fallbackDelaySeconds: 4, hasStoredPassword: true, alreadyFellBack: false
+            ) == .stop,
+            "adaptive policy stops immediately once screen is unlocked"
+        )
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .appleWatch, screenLocked: true, elapsedSinceFirstWatchTrigger: 6.0,
+                fallbackDelaySeconds: 4, hasStoredPassword: true, alreadyFellBack: false
+            ) == .stop,
+            "pure appleWatch mode never falls back to password"
+        )
+        expect(
+            AdaptiveUnlockPolicy.evaluateFallback(
+                mode: .adaptive, screenLocked: true, elapsedSinceFirstWatchTrigger: 6.0,
+                fallbackDelaySeconds: 4, hasStoredPassword: true, alreadyFellBack: true
+            ) == .stop,
+            "adaptive policy does not fall back twice in one session"
+        )
 
         // 16. Expanded URL scheme actions
         expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://run-script?name=sync.sh")!) == .runScript(name: "sync.sh"), "Parse run-script URL")
@@ -413,6 +462,11 @@ struct FeatureTests {
         let diffs = BackupDiffBuilder.diff(current: cfgA, incoming: cfgB)
         expect(diffs.count == 2 && diffs.contains(where: { $0.field == "Unlock RSSI" }) && diffs.contains(where: { $0.field == "Unlock Mode" }),
                "BackupDiffBuilder should detect modified fields accurately")
+        var cfgC = cfgB
+        cfgC.adaptiveUnlockFallback = true
+        let adaptiveDiffs = BackupDiffBuilder.diff(current: cfgB, incoming: cfgC)
+        expect(adaptiveDiffs.count == 1 && adaptiveDiffs.first?.field == "Unlock Mode",
+               "BackupDiffBuilder should detect appleWatch -> adaptive mode change")
 
         // 22. ANSITextCleaner OSC & CR progress overwrite edge cases
         let progressRaw = "Loading 10%\rLoading 50%\rLoading 100%\n\u{1B}]0;WindowTitle\u{07}Ready"

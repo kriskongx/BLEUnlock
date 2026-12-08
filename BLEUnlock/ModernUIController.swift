@@ -1987,9 +1987,6 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 self?.appDelegate?.deleteStoredPassword()
                 self?.store.refreshNow()
             },
-            onCheckUpdates: { [weak self] in
-                self?.appDelegate?.checkForUpdates()
-            },
             onOpenAbout: { [weak self] in
                 self?.appDelegate?.showAboutBox()
             },

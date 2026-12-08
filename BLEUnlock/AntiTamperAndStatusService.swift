@@ -255,6 +255,18 @@ extension AppDelegate {
         saveAppLockGuardRules(rules)
     }
 
+    func moveAppLockGuardRule(from sourceIndex: Int, to destinationIndex: Int) {
+        var rules = appLockGuardRules()
+        guard sourceIndex >= 0, sourceIndex < rules.count,
+              destinationIndex >= 0, destinationIndex < rules.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = rules.remove(at: sourceIndex)
+        rules.insert(moved, at: destinationIndex)
+        saveAppLockGuardRules(rules)
+    }
+
     func setAppLockGuardRuleEnabled(id: UUID, enabled: Bool) {
         var rules = appLockGuardRules()
         if let idx = rules.firstIndex(where: { $0.id == id }) {

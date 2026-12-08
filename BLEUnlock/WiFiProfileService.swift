@@ -34,6 +34,21 @@ extension AppDelegate {
         notifyModernUI()
     }
 
+    func moveTrustedWiFi(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = trustedWiFiSSIDs()
+        guard sourceIndex >= 0, sourceIndex < list.count,
+              destinationIndex >= 0, destinationIndex < list.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        trustedWiFiCache = list
+        prefs.set(list, forKey: trustedWiFiSSIDsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
     func toggleTrustedWiFi(_ ssid: String) {
         let list = trustedWiFiSSIDs()
         if let existing = list.first(where: { $0.caseInsensitiveCompare(ssid) == .orderedSame }) {
@@ -176,6 +191,18 @@ extension AppDelegate {
         saveWiFiProfiles(list)
     }
 
+    func moveWiFiProfile(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = wifiProfiles()
+        guard sourceIndex >= 0, sourceIndex < list.count,
+              destinationIndex >= 0, destinationIndex < list.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        saveWiFiProfiles(list)
+    }
+
     func updateWiFiProfileMonitorTimer() {
         let needsTimer = wifiProfiles().contains(where: { $0.enabled && !$0.ssids.isEmpty })
         if needsTimer {
@@ -262,6 +289,7 @@ extension AppDelegate {
                 lockDelay: Int(ble.proximityTimeout),
                 wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
                 triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
+                adaptiveUnlockFallback: prefs.bool(forKey: adaptiveUnlockFallbackKey),
                 intrudedOnlyWhenAway: isIntrudedOnlyWhenAwayEnabled()
             )
             saveBaseProfileSnapshot(snap)
@@ -277,9 +305,7 @@ extension AppDelegate {
         setLockRSSIValue(profile.lockRSSI)
         setLockDelayValue(profile.lockDelay)
         if let modeRaw = profile.unlockModeRaw, let mode = ProximityUnlockMode(rawValue: modeRaw) {
-            let flags = mode.flags
-            setWakeWithoutUnlockingValue(flags.wakeWithoutUnlocking)
-            setTriggerWatchUnlockValue(flags.triggerWatchUnlock)
+            setProximityUnlockMode(mode)
         }
         setIntrudedOnlyWhenAwayEnabled(profile.intrudedOnlyWhenAway)
         if profile.pauseAutoLock {
@@ -317,6 +343,7 @@ extension AppDelegate {
             setLockDelayValue(snap.lockDelay)
             setWakeWithoutUnlockingValue(snap.wakeWithoutUnlocking)
             setTriggerWatchUnlockValue(snap.triggerWatchUnlock)
+            setAdaptiveUnlockFallbackValue(snap.adaptiveUnlockFallback ?? false)
             setIntrudedOnlyWhenAwayEnabled(snap.intrudedOnlyWhenAway)
             saveBaseProfileSnapshot(nil)
         }

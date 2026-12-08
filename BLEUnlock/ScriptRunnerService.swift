@@ -178,6 +178,18 @@ extension AppDelegate {
         saveCustomScripts(list)
     }
 
+    func moveCustomScript(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = customScripts()
+        guard sourceIndex >= 0, sourceIndex < list.count,
+              destinationIndex >= 0, destinationIndex < list.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        saveCustomScripts(list)
+    }
+
     func isNotifyOnScriptFailureEnabled() -> Bool {
         prefs.bool(forKey: notifyOnScriptFailureKey)
     }

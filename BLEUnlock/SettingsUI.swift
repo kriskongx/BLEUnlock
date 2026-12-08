@@ -32,7 +32,6 @@ struct BLEUnlockSettingsView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var onOpenPassword: () -> Void
     var onClearPassword: () -> Void
-    var onCheckUpdates: () -> Void
     var onOpenAbout: () -> Void
     var onOpenLogs: () -> Void
     var onOpenQuickActions: () -> Void
@@ -57,6 +56,7 @@ struct BLEUnlockSettingsView: View {
     @State private var currentBodyHeight: CGFloat = 620
     @State private var testingSnapshot: Bool = false
     @State private var testSnapshotStatus: (ok: Bool, text: String)? = nil
+    @State private var draggingAppGuardID: UUID? = nil
 
     private let lockDelayOptions: [(Int, String)] = [
         (2, "2 " + t("seconds")),
@@ -560,16 +560,61 @@ struct BLEUnlockSettingsView: View {
                         get: { store.proximityUnlockMode },
                         set: { store.setProximityUnlockMode($0) }
                     )) {
+                        Text(t("ui_unlock_mode_adaptive")).tag(ProximityUnlockMode.adaptive)
                         Text(t("ui_unlock_mode_password")).tag(ProximityUnlockMode.password)
                         Text(t("ui_unlock_mode_watch")).tag(ProximityUnlockMode.appleWatch)
                         Text(t("ui_unlock_mode_wake_only")).tag(ProximityUnlockMode.wakeOnly)
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: 152)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
+                if store.proximityUnlockMode == .adaptive {
+                    SettingsRowDivider()
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(t("ui_adaptive_fallback_delay_title"))
+                                .font(.system(size: 13))
+                            Text(t("ui_adaptive_fallback_delay_caption"))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Picker("", selection: Binding(
+                            get: { store.adaptiveWatchFallbackSeconds },
+                            set: { store.setAdaptiveWatchFallbackSeconds($0) }
+                        )) {
+                            ForEach(AdaptiveUnlockPolicy.supportedFallbackDelayOptions, id: \.self) { sec in
+                                Text("\(sec) " + t("seconds")).tag(sec)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 84)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    if !store.hasStoredPassword {
+                        SettingsRowDivider()
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.orange)
+                            Text(t("ui_adaptive_missing_password_hint"))
+                                .font(.system(size: 11))
+                                .foregroundColor(.orange)
+                            Spacer(minLength: 8)
+                            Button(t("set_password")) {
+                                onOpenPassword()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
+                }
                 if store.proximityUnlockMode != .wakeOnly {
                     SettingsRowDivider()
                     HStack(spacing: 8) {
@@ -730,7 +775,8 @@ struct BLEUnlockSettingsView: View {
                     selectedSSIDs: store.trustedWiFiSSIDs,
                     onToggle: { store.toggleTrustedWiFi($0) },
                     onAdd: { store.addTrustedWiFi($0) },
-                    onRemove: { store.removeTrustedWiFi($0) }
+                    onRemove: { store.removeTrustedWiFi($0) },
+                    onMove: { store.moveTrustedWiFi(from: $0, to: $1) }
                 )
             }
 
@@ -775,8 +821,15 @@ struct BLEUnlockSettingsView: View {
                 .padding(.vertical, 9)
 
                 ForEach(store.appLockGuardRules) { rule in
+                    let isDragging = draggingAppGuardID == rule.id
                     SettingsRowDivider()
                     HStack(spacing: 8) {
+                        if store.appLockGuardRules.count > 1 {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.secondary.opacity(0.65))
+                                .frame(width: 14)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(rule.appName)
                                 .font(.system(size: 12.5, weight: .medium))
@@ -814,8 +867,28 @@ struct BLEUnlockSettingsView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
+                    .background(isDragging ? Color.accentColor.opacity(0.09) : Color.clear)
+                    .contentShape(Rectangle())
+                    .onDrag {
+                        draggingAppGuardID = rule.id
+                        return NSItemProvider(object: rule.id.uuidString as NSString)
+                    }
+                    .onDrop(
+                        of: [.plainText],
+                        delegate: ListReorderDropDelegate(
+                            targetID: rule.id,
+                            draggingID: $draggingAppGuardID,
+                            ids: store.appLockGuardRules.map(\.id),
+                            onMove: { fromIndex, toIndex in
+                                withAnimation(.easeInOut(duration: 0.14)) {
+                                    store.moveAppLockGuardRule(from: fromIndex, to: toIndex)
+                                }
+                            }
+                        )
+                    )
                 }
             }
+            .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingAppGuardID))
 
             SettingsCard(
                 title: t("ui_antitamper_section"),
@@ -1021,6 +1094,7 @@ struct BLEUnlockSettingsView: View {
 
     private func unlockModeCaption(_ mode: ProximityUnlockMode) -> String {
         switch mode {
+        case .adaptive: return t("ui_unlock_mode_adaptive_caption")
         case .password: return t("ui_unlock_mode_password_caption")
         case .appleWatch: return t("ui_unlock_mode_watch_caption")
         case .wakeOnly: return t("ui_unlock_mode_wake_only_caption")
@@ -1469,10 +1543,6 @@ struct BLEUnlockSettingsView: View {
                     Spacer()
                     Button(t("about")) {
                         onOpenAbout()
-                    }
-                    .controlSize(.small)
-                    Button(t("check_for_updates")) {
-                        onCheckUpdates()
                     }
                     .controlSize(.small)
                 }
@@ -2569,6 +2639,7 @@ struct AssertionWhitelistView: View {
     var onClose: () -> Void
 
     @State private var inputProcessName: String = ""
+    @State private var draggingProcessName: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2639,8 +2710,15 @@ struct AssertionWhitelistView: View {
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(store.ignoredAssertionProcesses.enumerated()), id: \.element) { idx, proc in
+                            let isDragging = draggingProcessName == proc
                             if idx > 0 { SettingsRowDivider() }
-                            HStack {
+                            HStack(spacing: 8) {
+                                if store.ignoredAssertionProcesses.count > 1 {
+                                    Image(systemName: "line.3.horizontal")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundColor(.secondary.opacity(0.65))
+                                        .frame(width: 14)
+                                }
                                 Image(systemName: "app.badge.checkmark")
                                     .font(.system(size: 11.5))
                                     .foregroundColor(.secondary)
@@ -2660,8 +2738,28 @@ struct AssertionWhitelistView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
+                            .background(isDragging ? Color.accentColor.opacity(0.09) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onDrag {
+                                draggingProcessName = proc
+                                return NSItemProvider(object: proc as NSString)
+                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: ListReorderDropDelegate(
+                                    targetID: proc,
+                                    draggingID: $draggingProcessName,
+                                    ids: store.ignoredAssertionProcesses,
+                                    onMove: { fromIndex, toIndex in
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            store.moveIgnoredAssertionProcess(from: fromIndex, to: toIndex)
+                                        }
+                                    }
+                                )
+                            )
                         }
                     }
+                    .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingProcessName))
                 }
             }
             .background(

@@ -18,6 +18,7 @@ struct CustomScriptsManagerView: View {
     @State private var historyFilterScriptName: String? = nil
     @State private var copiedOutputRecordID: UUID? = nil
     @State private var expandedAdvancedIDs: Set<UUID> = []
+    @State private var draggingScriptID: UUID? = nil
 
     private let placeholderTokens = ["{event}", "{rssi}", "{device}", "{id}"]
 
@@ -215,10 +216,28 @@ struct CustomScriptsManagerView: View {
                 VStack(spacing: 10) {
                     ForEach(store.customScripts) { item in
                         scriptCard(for: item)
+                            .onDrag {
+                                draggingScriptID = item.id
+                                return NSItemProvider(object: item.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: ListReorderDropDelegate(
+                                    targetID: item.id,
+                                    draggingID: $draggingScriptID,
+                                    ids: store.customScripts.map(\.id),
+                                    onMove: { fromIndex, toIndex in
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            store.moveCustomScript(from: fromIndex, to: toIndex)
+                                        }
+                                    }
+                                )
+                            )
                     }
                 }
                 .padding(.vertical, 2)
             }
+            .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingScriptID))
         }
 
         HStack(spacing: 6) {
@@ -275,8 +294,15 @@ struct CustomScriptsManagerView: View {
     @ViewBuilder
     private func scriptCard(for item: CustomScriptItem) -> some View {
         let latest = latestRecord(for: item)
+        let isDragging = draggingScriptID == item.id
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
+                if store.customScripts.count > 1 {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.secondary.opacity(0.65))
+                        .frame(width: 14)
+                }
                 Toggle("", isOn: Binding(
                     get: { item.enabled },
                     set: { store.setCustomScriptItemEnabled(id: item.id, enabled: $0) }
@@ -553,13 +579,14 @@ struct CustomScriptsManagerView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
+                .fill(isDragging ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                .strokeBorder(isDragging ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: isDragging ? 1.0 : 0.75)
         )
-        .opacity(store.customScriptEnabled ? 1.0 : 0.65)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .opacity(store.customScriptEnabled ? (isDragging ? 0.85 : 1.0) : 0.65)
     }
 
     @ViewBuilder
@@ -856,6 +883,7 @@ struct EventNotificationsManagerView: View {
     @State private var editorTesting: Bool = false
     @State private var editorTestResult: (ok: Bool, message: String)? = nil
     @State private var showEditorSecret: Bool = false
+    @State private var draggingChannelID: UUID? = nil
 
     private static let recordTimeFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -1076,10 +1104,28 @@ struct EventNotificationsManagerView: View {
                     VStack(spacing: 10) {
                         ForEach(store.eventNotificationChannels) { channel in
                             channelCard(for: channel)
+                                .onDrag {
+                                    draggingChannelID = channel.id
+                                    return NSItemProvider(object: channel.id.uuidString as NSString)
+                                }
+                                .onDrop(
+                                    of: [.plainText],
+                                    delegate: ListReorderDropDelegate(
+                                        targetID: channel.id,
+                                        draggingID: $draggingChannelID,
+                                        ids: store.eventNotificationChannels.map(\.id),
+                                        onMove: { fromIndex, toIndex in
+                                            withAnimation(.easeInOut(duration: 0.14)) {
+                                                store.moveEventNotificationChannel(from: fromIndex, to: toIndex)
+                                            }
+                                        }
+                                    )
+                                )
                         }
                     }
                     .padding(.vertical, 2)
                 }
+                .onDrop(of: [.plainText], delegate: DragCleanupDropDelegate(draggingID: $draggingChannelID))
             }
         }
         .padding(18)
@@ -1089,8 +1135,15 @@ struct EventNotificationsManagerView: View {
     @ViewBuilder
     private func channelCard(for channel: EventNotificationChannel) -> some View {
         let isTesting = testingChannelIDs.contains(channel.id)
+        let isDragging = draggingChannelID == channel.id
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
+                if store.eventNotificationChannels.count > 1 {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.secondary.opacity(0.65))
+                        .frame(width: 14)
+                }
                 Toggle("", isOn: Binding(
                     get: { channel.enabled },
                     set: { store.setEventNotificationChannelEnabled(id: channel.id, enabled: $0) }
@@ -1184,13 +1237,14 @@ struct EventNotificationsManagerView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
+                .fill(isDragging ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                .strokeBorder(isDragging ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: isDragging ? 1.0 : 0.75)
         )
-        .opacity(store.eventNotificationsEnabled ? 1.0 : 0.65)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .opacity(store.eventNotificationsEnabled ? (isDragging ? 0.85 : 1.0) : 0.65)
     }
 
     @ViewBuilder

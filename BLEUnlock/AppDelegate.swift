@@ -60,6 +60,8 @@ let intruderSnapshotEnabledKey = "intruderSnapshotEnabled"
 let intruderSnapshotSendToNotificationsKey = "intruderSnapshotSendToNotifications"
 let powerUnplugAlertEnabledKey = "powerUnplugAlertEnabled"
 let externalStatusExportEnabledKey = "externalStatusExportEnabled"
+let adaptiveUnlockFallbackKey = "adaptiveUnlockFallback"
+let adaptiveWatchFallbackSecondsKey = "adaptiveWatchFallbackSeconds"
 
 enum QuickActionItem: String, CaseIterable, Identifiable, Codable {
     case lockNow = "lock"
@@ -488,6 +490,7 @@ struct DeviceMenuItemView {
     var systemWakeTimer: Timer?
     var wakeUnlockTimer: Timer?
     var postUnlockRetryTimer: Timer?
+    var watchFallbackTimer: Timer?
     var permissionRecoveryTimer: Timer?
     var automaticLockTimer: Timer?
     var lastWakeAt = 0.0
@@ -505,6 +508,8 @@ struct DeviceMenuItemView {
     let watchUnlockSessionWindow = 10.0
     var watchUnlockAttempts = 0
     var lastWatchUnlockTriggerAt = 0.0
+    var watchUnlockSessionStartedAt = 0.0
+    var watchFallbackTriggeredForSession = false
     // Enhanced features state
     var autoLockPaused = false
     var autoLockPauseUntil: Date? = nil
@@ -1067,6 +1072,22 @@ struct DeviceMenuItemView {
         list.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
         ignoredAssertionProcessesCache = list
         prefs.set(list, forKey: ignoredAssertionProcessesKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func moveIgnoredAssertionProcess(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = ignoredAssertionProcesses()
+        guard sourceIndex >= 0, sourceIndex < list.count,
+              destinationIndex >= 0, destinationIndex < list.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        ignoredAssertionProcessesCache = list
+        prefs.set(list, forKey: ignoredAssertionProcessesKey)
+        scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
 
@@ -3367,6 +3388,18 @@ struct DeviceMenuItemView {
         return now - sleepReference >= conservativeWakeSleepThreshold
     }
     
+    func currentProximityUnlockMode() -> ProximityUnlockMode {
+        ProximityUnlockMode.from(
+            wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
+            triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
+            adaptiveWatchFallback: prefs.bool(forKey: adaptiveUnlockFallbackKey)
+        )
+    }
+
+    func adaptiveWatchFallbackSeconds() -> Int {
+        AdaptiveUnlockPolicy.clampedFallbackDelay(prefs.integer(forKey: adaptiveWatchFallbackSecondsKey))
+    }
+
     func tryUnlockScreen(retryCount: Int = 0, device: UUID? = nil, deviceRSSI: Int? = nil) {
         if ProcessInfo.processInfo.systemUptime < manualLockGraceUntil {
             AppLogger.shared.log(.lock, "手动锁屏缓冲期内，跳过自动解锁", dedupWindow: 5)
@@ -3378,9 +3411,9 @@ struct DeviceMenuItemView {
         guard ble.unlockRSSI != ble.UNLOCK_DISABLED else { return }
         guard !systemSleep else { return }
         guard !displaySleep else { return }
-        let wakeWithoutUnlocking = self.prefs.bool(forKey: "wakeWithoutUnlocking")
-        let triggerWatchUnlock = wakeWithoutUnlocking && self.prefs.bool(forKey: "triggerWatchUnlock")
-        guard !wakeWithoutUnlocking || triggerWatchUnlock else { return }
+        let unlockMode = currentProximityUnlockMode()
+        guard unlockMode != .wakeOnly else { return }
+        let triggerWatchUnlock = unlockMode.usesWatchUnlock
         // Repeated close observations must not postpone queued input indefinitely.
         guard wakeUnlockTimer == nil, postUnlockRetryTimer == nil else { return }
         guard checkAccessibility(showPrompt: false) else {
@@ -3424,7 +3457,7 @@ struct DeviceMenuItemView {
             guard !self.manualLock, !self.systemSleep, !self.displaySleep,
                   self.ble.presence, self.ble.hasStableUnlockEvidence(),
                   self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED,
-                  !self.prefs.bool(forKey: "wakeWithoutUnlocking"),
+                  self.currentProximityUnlockMode() == .password,
                   self.checkAccessibility(showPrompt: false) else { return }
             guard self.isScreenLocked() else {
                 if (recentlyWoke || self.inScreensaver) && retryCount < self.wakeUnlockMaxRetries {
@@ -3432,37 +3465,99 @@ struct DeviceMenuItemView {
                 }
                 return
             }
-            guard let password = self.fetchPassword(warn: true) else { return }
-            
-            self.unlockedAt = Date().timeIntervalSince1970
-            self.fakeKeyStrokes(password)
-            self.playNowPlaying()
-            self.runScript("unlocked", device: device, deviceRSSI: deviceRSSI)
-            self.recordActivity(.unlocked, device: device, rssi: deviceRSSI)
-
-            // On wake, the first attempt can land before the login UI is fully ready.
-            if (recentlyWoke || self.inScreensaver) && retryCount < self.wakeUnlockMaxRetries {
-                self.postUnlockRetryTimer?.invalidate()
-                let retryDelay = conservativeWakeUnlock ? 2.0 : 1.5
-                self.postUnlockRetryTimer = Timer.scheduledTimer(withTimeInterval: retryDelay, repeats: false, block: { [weak self] _ in
-                    guard let self = self else { return }
-                    self.postUnlockRetryTimer = nil
-                    guard self.isScreenLocked() else { return }
-                    self.scheduleWakeUnlock(after: self.wakeUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-                })
-            }
+            self.performPasswordUnlock(
+                retryCount: retryCount,
+                device: device,
+                deviceRSSI: deviceRSSI,
+                recentlyWoke: recentlyWoke,
+                conservativeWakeUnlock: conservativeWakeUnlock,
+                isAdaptiveFallback: false
+            )
         })
     }
 
-    /// "Wake without unlocking" + "Trigger Apple Watch unlock": never type the
-    /// password, only send a few harmless input events so the lock screen
-    /// notices user activity and Apple Watch can unlock the Mac.
+    func performPasswordUnlock(
+        retryCount: Int,
+        device: UUID?,
+        deviceRSSI: Int?,
+        recentlyWoke: Bool,
+        conservativeWakeUnlock: Bool,
+        isAdaptiveFallback: Bool
+    ) {
+        guard let password = fetchPassword(warn: !isAdaptiveFallback) else { return }
+        if isAdaptiveFallback {
+            // Clear Watch trigger timestamp before typing password so onUnlock()
+            // will not duplicate the unlocked activity/script/media actions.
+            lastWatchUnlockTriggerAt = 0
+        }
+        unlockedAt = Date().timeIntervalSince1970
+        fakeKeyStrokes(password)
+        playNowPlaying()
+        runScript("unlocked", device: device, deviceRSSI: deviceRSSI)
+        recordActivity(.unlocked, device: device, rssi: deviceRSSI)
+
+        if isAdaptiveFallback {
+            guard retryCount < 2 else { return }
+            postUnlockRetryTimer?.invalidate()
+            postUnlockRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false, block: { [weak self] _ in
+                guard let self = self else { return }
+                self.postUnlockRetryTimer = nil
+                guard !self.manualLock, !self.systemSleep, !self.displaySleep,
+                      self.ble.presence, self.ble.hasStableUnlockEvidence(),
+                      self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED,
+                      self.currentProximityUnlockMode() == .adaptive,
+                      self.checkAccessibility(showPrompt: false),
+                      self.isScreenLocked() else { return }
+                self.performPasswordUnlock(
+                    retryCount: retryCount + 1,
+                    device: device,
+                    deviceRSSI: deviceRSSI,
+                    recentlyWoke: recentlyWoke,
+                    conservativeWakeUnlock: conservativeWakeUnlock,
+                    isAdaptiveFallback: true
+                )
+            })
+            return
+        }
+
+        // On wake, the first attempt can land before the login UI is fully ready.
+        if (recentlyWoke || inScreensaver) && retryCount < wakeUnlockMaxRetries {
+            postUnlockRetryTimer?.invalidate()
+            let retryDelay = conservativeWakeUnlock ? 2.0 : 1.5
+            postUnlockRetryTimer = Timer.scheduledTimer(withTimeInterval: retryDelay, repeats: false, block: { [weak self] _ in
+                guard let self = self else { return }
+                self.postUnlockRetryTimer = nil
+                guard self.isScreenLocked() else { return }
+                self.scheduleWakeUnlock(after: self.wakeUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
+            })
+        }
+    }
+
+    /// "Apple Watch" or "Adaptive (Watch → Password)": send harmless input
+    /// events so the lock screen notices user activity and Apple Watch can
+    /// unlock the Mac. In Adaptive mode, if the screen remains locked after
+    /// the Watch grace window expires, automatically fall back to typing the
+    /// saved Keychain password.
     func triggerWatchUnlockInput(retryCount: Int, device: UUID?, deviceRSSI: Int?) {
         let now = Date().timeIntervalSince1970
-        if now - lastWatchUnlockTriggerAt >= watchUnlockSessionWindow {
+        let unlockMode = currentProximityUnlockMode()
+        let sessionWindow = unlockMode == .adaptive
+            ? max(watchUnlockSessionWindow, TimeInterval(adaptiveWatchFallbackSeconds()) + 6.0)
+            : watchUnlockSessionWindow
+        if now - lastWatchUnlockTriggerAt >= sessionWindow {
             watchUnlockAttempts = 0
+            watchUnlockSessionStartedAt = 0
+            watchFallbackTriggeredForSession = false
+            watchFallbackTimer?.invalidate()
+            watchFallbackTimer = nil
         }
-        guard watchUnlockAttempts < watchUnlockMaxAttempts else { return }
+        guard !watchFallbackTriggeredForSession else { return }
+        if watchUnlockAttempts >= watchUnlockMaxAttempts {
+            if unlockMode == .adaptive && watchFallbackTimer == nil {
+                scheduleWatchFallbackCheck(device: device, deviceRSSI: deviceRSSI)
+            }
+            return
+        }
 
         if inScreensaver && recentlyWoke() {
             bleDebugLog("Skipping Escape key during wake recovery")
@@ -3481,18 +3576,98 @@ struct DeviceMenuItemView {
         }
 
         bleDebugLog("Sending input event to trigger Apple Watch unlock")
+        if watchUnlockAttempts == 0 || watchUnlockSessionStartedAt == 0 {
+            watchUnlockSessionStartedAt = now
+        }
         watchUnlockAttempts += 1
         lastWatchUnlockTriggerAt = now
         sendWakeInputEvent()
+        if unlockMode == .adaptive {
+            scheduleWatchFallbackCheck(device: device, deviceRSSI: deviceRSSI)
+        }
         if watchUnlockAttempts < watchUnlockMaxAttempts {
             // tryUnlockScreen re-checks isScreenLocked() and stops once unlocked.
             scheduleWakeUnlock(after: watchUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
         }
     }
 
+    func scheduleWatchFallbackCheck(device: UUID?, deviceRSSI: Int?) {
+        guard currentProximityUnlockMode() == .adaptive, !watchFallbackTriggeredForSession else { return }
+        let now = Date().timeIntervalSince1970
+        let elapsed = watchUnlockSessionStartedAt > 0 ? max(0, now - watchUnlockSessionStartedAt) : 0
+        let decision = AdaptiveUnlockPolicy.evaluateFallback(
+            mode: .adaptive,
+            screenLocked: isScreenLocked(),
+            elapsedSinceFirstWatchTrigger: elapsed,
+            fallbackDelaySeconds: adaptiveWatchFallbackSeconds(),
+            hasStoredPassword: hasStoredPassword(),
+            alreadyFellBack: watchFallbackTriggeredForSession
+        )
+        switch decision {
+        case .waitForWatch(let remaining):
+            guard watchFallbackTimer == nil else { return }
+            watchFallbackTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false, block: { [weak self] _ in
+                guard let self = self else { return }
+                self.watchFallbackTimer = nil
+                self.evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
+            })
+        case .fallbackToPassword, .skipNoPassword:
+            evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
+        case .stop:
+            break
+        }
+    }
+
+    func evaluateWatchFallbackNow(device: UUID?, deviceRSSI: Int?) {
+        guard !manualLock, !systemSleep, !displaySleep,
+              ble.presence, ble.hasStableUnlockEvidence(),
+              ble.unlockRSSI != ble.UNLOCK_DISABLED,
+              checkAccessibility(showPrompt: false) else { return }
+        let now = Date().timeIntervalSince1970
+        let elapsed = watchUnlockSessionStartedAt > 0 ? max(0, now - watchUnlockSessionStartedAt) : 0
+        let delaySec = adaptiveWatchFallbackSeconds()
+        let decision = AdaptiveUnlockPolicy.evaluateFallback(
+            mode: currentProximityUnlockMode(),
+            screenLocked: isScreenLocked(),
+            elapsedSinceFirstWatchTrigger: elapsed,
+            fallbackDelaySeconds: delaySec,
+            hasStoredPassword: hasStoredPassword(),
+            alreadyFellBack: watchFallbackTriggeredForSession
+        )
+        switch decision {
+        case .stop:
+            return
+        case .waitForWatch(let remaining):
+            watchFallbackTimer?.invalidate()
+            watchFallbackTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false, block: { [weak self] _ in
+                guard let self = self else { return }
+                self.watchFallbackTimer = nil
+                self.evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
+            })
+        case .skipNoPassword:
+            watchFallbackTriggeredForSession = true
+            AppLogger.shared.log(.lock, "Apple Watch 未在 \(delaySec) 秒内解锁，但尚未保存解锁密码，已跳过密码回退", dedupWindow: 10)
+        case .fallbackToPassword:
+            watchFallbackTriggeredForSession = true
+            wakeUnlockTimer?.invalidate()
+            wakeUnlockTimer = nil
+            AppLogger.shared.log(.lock, "Apple Watch 未在 \(delaySec) 秒内解锁，已自动回退为密码解锁")
+            performPasswordUnlock(
+                retryCount: 0,
+                device: device,
+                deviceRSSI: deviceRSSI,
+                recentlyWoke: recentlyWoke(),
+                conservativeWakeUnlock: conservativeWakeUnlockNeeded(),
+                isAdaptiveFallback: true
+            )
+        }
+    }
+
     func resetWatchUnlockAttempts() {
         watchUnlockAttempts = 0
         lastWatchUnlockTriggerAt = 0
+        watchUnlockSessionStartedAt = 0
+        watchFallbackTriggeredForSession = false
     }
 
     func cancelUnlockTimers() {
@@ -3500,6 +3675,8 @@ struct DeviceMenuItemView {
         wakeUnlockTimer = nil
         postUnlockRetryTimer?.invalidate()
         postUnlockRetryTimer = nil
+        watchFallbackTimer?.invalidate()
+        watchFallbackTimer = nil
     }
 
     func cancelAllWakeTimers() {
@@ -3596,6 +3773,7 @@ struct DeviceMenuItemView {
         lastSystemSleepStartedAt = Date().timeIntervalSince1970
         cancelPreLockCountdownIfNeeded()
         cancelAllWakeTimers()
+        resetWatchUnlockAttempts()
         cancelAutomaticLockChecks()
         ble.suspendMonitoringForSystemSleep()
         // Set activation policy to regular, so the CBCentralManager can scan for peripherals
@@ -3607,6 +3785,8 @@ struct DeviceMenuItemView {
 
     @objc func onScreenLocked() {
         bleDebugLog("screen locked")
+        cancelUnlockTimers()
+        resetWatchUnlockAttempts()
         cancelPreLockCountdownIfNeeded()
         exportExternalStatusIfNeeded(force: true)
     }
@@ -3614,10 +3794,7 @@ struct DeviceMenuItemView {
     @objc func onUnlock() {
         let unlockedDevice = pendingUnlockDevice
         let unlockedDeviceRSSI = pendingUnlockDeviceRSSI
-        let unlockMode = ProximityUnlockMode.from(
-            wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
-            triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock")
-        )
+        let unlockMode = currentProximityUnlockMode()
         let triggeredByWatchUnlock = lastWatchUnlockTriggerAt > 0
             && (Date().timeIntervalSince1970 - lastWatchUnlockTriggerAt) <= 25.0
         pendingUnlockDevice = nil
@@ -4072,6 +4249,32 @@ struct DeviceMenuItemView {
         notifyModernUI()
     }
 
+    func setAdaptiveUnlockFallbackValue(_ value: Bool) {
+        prefs.set(value, forKey: adaptiveUnlockFallbackKey)
+        if value {
+            startPermissionRecovery(promptAccessibility: false)
+        } else {
+            watchFallbackTimer?.invalidate()
+            watchFallbackTimer = nil
+        }
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func setAdaptiveWatchFallbackSeconds(_ seconds: Int) {
+        let clamped = AdaptiveUnlockPolicy.clampedFallbackDelay(seconds)
+        prefs.set(clamped, forKey: adaptiveWatchFallbackSecondsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func setProximityUnlockMode(_ mode: ProximityUnlockMode) {
+        let flags = mode.flags
+        setWakeWithoutUnlockingValue(flags.wakeWithoutUnlocking)
+        setTriggerWatchUnlockValue(flags.triggerWatchUnlock)
+        setAdaptiveUnlockFallbackValue(flags.adaptiveWatchFallback)
+    }
+
     func setPauseNowPlayingValue(_ value: Bool) {
         prefs.set(value, forKey: "pauseItunes")
         if value {
@@ -4258,12 +4461,14 @@ struct DeviceMenuItemView {
     @objc func toggleWakeWithoutUnlocking(_ menuItem: NSMenuItem) {
         let wakeWithoutUnlocking = !prefs.bool(forKey: "wakeWithoutUnlocking")
         prefs.set(wakeWithoutUnlocking, forKey: "wakeWithoutUnlocking")
+        prefs.set(false, forKey: adaptiveUnlockFallbackKey)
         menuItem.state = wakeWithoutUnlocking ? .on : .off
     }
 
     @objc func toggleTriggerWatchUnlock(_ menuItem: NSMenuItem) {
         let triggerWatchUnlock = !prefs.bool(forKey: "triggerWatchUnlock")
         prefs.set(triggerWatchUnlock, forKey: "triggerWatchUnlock")
+        prefs.set(false, forKey: adaptiveUnlockFallbackKey)
         menuItem.state = triggerWatchUnlock ? .on : .off
         startPermissionRecovery(promptAccessibility: false)
     }
@@ -4637,7 +4842,7 @@ struct DeviceMenuItemView {
 
     func requiresAccessibilityPermission() -> Bool {
         ble.unlockRSSI != ble.UNLOCK_DISABLED
-            && (!prefs.bool(forKey: "wakeWithoutUnlocking") || prefs.bool(forKey: "triggerWatchUnlock"))
+            && currentProximityUnlockMode().requiresAccessibility
     }
 
     func refreshPermissionRecovery() {

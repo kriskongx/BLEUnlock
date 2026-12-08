@@ -105,6 +105,18 @@ extension AppDelegate {
         saveEventNotificationChannels(list)
     }
 
+    func moveEventNotificationChannel(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = eventNotificationChannels()
+        guard sourceIndex >= 0, sourceIndex < list.count,
+              destinationIndex >= 0, destinationIndex < list.count,
+              sourceIndex != destinationIndex else {
+            return
+        }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        saveEventNotificationChannels(list)
+    }
+
     func notificationQuietHours() -> NotificationQuietHours {
         if let cached = notificationQuietHoursCache { return cached }
         if let data = prefs.data(forKey: notificationQuietHoursKey),

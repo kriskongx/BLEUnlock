@@ -405,6 +405,11 @@
 "ui_toast_passive_on_title" = "被动模式已开启";
 "ui_toast_rescan_subtitle" = "正在刷新附近蓝牙设备信号";
 "ui_toast_rescan_title" = "已触发重新扫描";
+"ui_adaptive_fallback_delay_caption" = "超过此时间仍处于锁屏时，自动输入钥匙串密码解锁";
+"ui_adaptive_fallback_delay_title" = "Watch 未解锁回退等待";
+"ui_adaptive_missing_password_hint" = "尚未保存解锁密码，Watch 无法解锁时将无法自动回退密码";
+"ui_unlock_mode_adaptive" = "自适应（Watch 优先）";
+"ui_unlock_mode_adaptive_caption" = "优先触发 Apple Watch 解锁，若超时未解锁则自动回退输入密码";
 "ui_unlock_mode_password" = "密码自动解锁";
 "ui_unlock_mode_password_caption" = "靠近后自动输入钥匙串中保存的密码解锁";
 "ui_unlock_mode_title" = "靠近解锁方式";
