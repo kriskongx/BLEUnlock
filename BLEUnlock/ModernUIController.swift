@@ -456,6 +456,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var passwordWindow: NSWindow?
     private var quickActionsWindow: NSWindow?
     private var aboutWindow: NSWindow?
+    private var updateWindow: NSWindow?
+    private var updateStore: UpdateInstallerStore?
     private var scheduleWindow: NSWindow?
     private var assertionWhitelistWindow: NSWindow?
     private var webDAVWindow: NSWindow?
@@ -509,6 +511,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             || (urlSchemeGuideWindow?.isVisible == true)
             || (activityHistoryWindow?.isVisible == true)
             || (distanceCalibrationWindow?.isVisible == true)
+            || (updateWindow?.isVisible == true)
     }
 
     init(appDelegate: AppDelegate) {
@@ -711,9 +714,20 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let versionText = build.isEmpty ? "v\(short)" : "v\(short) (\(build))"
         let view = AboutView(
+            store: store,
             versionString: versionText,
-            onCheckUpdates: { [weak self] in
-                self?.appDelegate?.checkForUpdates()
+            onCheckUpdates: { [weak self] completion in
+                guard let self = self, let delegate = self.appDelegate else {
+                    completion(nil)
+                    return
+                }
+                delegate.performCheckForUpdates(
+                    presentingWindow: self.aboutWindow,
+                    suppressUpToDateModal: true,
+                    completion: { result in
+                        completion(result)
+                    }
+                )
             },
             onClose: { [weak self] in
                 self?.aboutWindow?.close()
@@ -723,7 +737,12 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         let controller = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: controller)
         window.title = t("about")
-        window.styleMask = [.titled, .closable]
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isReleasedWhenClosed = false
         window.delegate = self
         controller.view.layoutSubtreeIfNeeded()
@@ -733,6 +752,77 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
         centerWindowOnActiveScreen(window)
         self.aboutWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func openUpdateInstallerDialog(package: UpdatePackage) {
+        if let existingWindow = updateWindow, let existingStore = updateStore {
+            if existingStore.canReplacePackage {
+                existingStore.updatePackage(package)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if !existingWindow.isVisible {
+                centerWindowOnActiveScreen(existingWindow)
+            }
+            existingWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let currentShort = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let currentVersion = currentShort.isEmpty ? "" : "v\(currentShort)"
+        let installerStore = UpdateInstallerStore(
+            currentVersion: currentVersion,
+            package: package,
+            onReadyToTerminate: { [weak self] in
+                clearPendingUpdate()
+                self?.appDelegate?.refreshUpdateMenuItems()
+                NSApp.terminate(nil)
+            }
+        )
+        self.updateStore = installerStore
+
+        let view = UpdateInstallerView(
+            store: installerStore,
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          let win = self.updateWindow,
+                          let contentView = win.contentView else { return }
+                    contentView.layoutSubtreeIfNeeded()
+                    let fit = contentView.fittingSize
+                    guard fit.height > 80 else { return }
+                    let targetHeight = ceil(fit.height)
+                    let currentFrame = win.frame
+                    if abs(currentFrame.height - targetHeight) > 1 {
+                        let newOriginY = currentFrame.origin.y + (currentFrame.height - targetHeight)
+                        let newFrame = NSRect(x: currentFrame.origin.x, y: newOriginY, width: 400, height: targetHeight)
+                        win.setFrame(newFrame, display: true, animate: true)
+                    }
+                }
+            },
+            onClose: { [weak self] in
+                self?.updateWindow?.close()
+            }
+        )
+        let controller = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: controller)
+        window.title = t("update_available_title")
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        controller.view.layoutSubtreeIfNeeded()
+        let fit = controller.view.fittingSize
+        if fit.width > 0 && fit.height > 0 {
+            window.setContentSize(NSSize(width: 400, height: fit.height))
+        }
+        centerWindowOnActiveScreen(window)
+        self.updateWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -2083,6 +2173,10 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 quickActionsWindow = nil
             } else if closingWindow === aboutWindow {
                 aboutWindow = nil
+            } else if closingWindow === updateWindow {
+                updateStore?.cancelIfActive()
+                updateStore = nil
+                updateWindow = nil
             } else if closingWindow === scheduleWindow {
                 scheduleWindow = nil
             } else if closingWindow === assertionWhitelistWindow {

@@ -355,99 +355,588 @@ struct PasswordEditorView: View {
 
 @available(macOS 12.0, *)
 struct AboutView: View {
+    private enum UpdatePillState: Equatable {
+        case idle
+        case checking
+        case upToDate
+    }
+
+    @ObservedObject var store: BLEUnlockUIStore
     let versionString: String
-    var onCheckUpdates: () -> Void
+    var onCheckUpdates: (@escaping (UpdateCheckResult?) -> Void) -> Void
     var onClose: () -> Void
 
+    @State private var hoveringVersion = false
+    @State private var pillState: UpdatePillState = .idle
+    @State private var statusGeneration: Int = 0
+
+    private var versionTooltip: String {
+        if pillState == .upToDate {
+            return t("update_up_to_date")
+        }
+        if store.hasPendingUpdate {
+            return "\(t("notification_update_available")) · \(t("ui_about_click_to_check_updates"))"
+        }
+        return t("ui_about_click_to_check_updates")
+    }
+
+    private var pillBackground: Color {
+        switch pillState {
+        case .upToDate:
+            return Color.green.opacity(hoveringVersion ? 0.20 : 0.14)
+        case .idle, .checking:
+            if store.hasPendingUpdate {
+                return Color.accentColor.opacity(hoveringVersion ? 0.20 : 0.12)
+            }
+            return Color.primary.opacity(hoveringVersion ? 0.11 : 0.065)
+        }
+    }
+
+    private var pillBorder: Color {
+        switch pillState {
+        case .upToDate:
+            return Color.green.opacity(hoveringVersion ? 0.45 : 0.30)
+        case .idle, .checking:
+            if store.hasPendingUpdate {
+                return Color.accentColor.opacity(hoveringVersion ? 0.45 : 0.28)
+            }
+            return Color.primary.opacity(hoveringVersion ? 0.18 : 0.09)
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 8) {
+        VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.14))
+                    .frame(width: 62, height: 62)
+                    .blur(radius: 16)
                 if let icon = NSImage(named: NSImage.applicationIconName) {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 64, height: 64)
+                        .frame(width: 72, height: 72)
+                        .shadow(color: Color.black.opacity(0.24), radius: 10, x: 0, y: 4)
                 }
-                Text("BLEUnlock")
-                    .font(.system(size: 17, weight: .bold))
-                Text(versionString)
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(Color.primary.opacity(0.07))
-                    )
-                Text(t("ui_about_tagline"))
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 1)
             }
 
+            Text("BLEUnlock")
+                .font(.system(size: 19, weight: .bold))
+                .tracking(-0.2)
+                .padding(.top, 11)
+
+            Button(action: triggerUpdateCheck) {
+                HStack(spacing: 5) {
+                    switch pillState {
+                    case .checking:
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.72)
+                            .frame(width: 11, height: 11)
+                        Text(versionString)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundColor(.secondary)
+                    case .upToDate:
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.green)
+                        Text(t("ui_about_up_to_date_pill"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.green)
+                    case .idle:
+                        if store.hasPendingUpdate {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(versionString)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundColor(
+                                store.hasPendingUpdate
+                                    ? .accentColor
+                                    : (hoveringVersion ? .primary : .secondary)
+                            )
+                        Image(systemName: store.hasPendingUpdate ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(
+                                store.hasPendingUpdate || hoveringVersion
+                                    ? .accentColor
+                                    : .secondary.opacity(0.75)
+                            )
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(pillBackground))
+                .overlay(Capsule().strokeBorder(pillBorder, lineWidth: 0.75))
+                .contentShape(Capsule())
+                .animation(.easeInOut(duration: 0.18), value: pillState)
+            }
+            .buttonStyle(.plain)
+            .disabled(pillState == .checking)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.15)) {
+                    hoveringVersion = hovering
+                }
+            }
+            .help(versionTooltip)
+            .padding(.top, 7)
+
+            Text(t("ui_about_tagline"))
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+                .padding(.horizontal, 4)
+
             VStack(spacing: 0) {
-                aboutLinkRow(
+                AboutLinkRow(
                     symbol: "globe",
                     title: t("ui_about_homepage"),
                     url: RepositoryLinks.homepage
                 )
                 SettingsRowDivider()
-                aboutLinkRow(
+                    .padding(.leading, 44)
+                AboutLinkRow(
                     symbol: "doc.text",
                     title: t("open_releases"),
                     url: RepositoryLinks.releases
                 )
             }
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(Color.primary.opacity(0.045))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
             )
-
-            HStack {
-                Button(t("check_for_updates")) {
-                    onCheckUpdates()
-                }
-                .controlSize(.small)
-                Spacer()
-                Button(t("ui_done")) {
-                    onClose()
-                }
-                .controlSize(.small)
-                .keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 2)
+            .padding(.top, 18)
         }
-        .padding(18)
+        .padding(.top, 28)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 20)
         .frame(width: 320)
+        .ignoresSafeArea(.container, edges: .top)
+        .background(
+            Button(action: onClose) {
+                EmptyView()
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+        )
     }
 
-    private func aboutLinkRow(symbol: String, title: String, url: URL) -> some View {
+    private func triggerUpdateCheck() {
+        guard pillState != .checking else { return }
+        statusGeneration += 1
+        let gen = statusGeneration
+        withAnimation(.easeInOut(duration: 0.15)) {
+            pillState = .checking
+        }
+        onCheckUpdates { result in
+            guard statusGeneration == gen else { return }
+            if case .upToDate = result {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    pillState = .upToDate
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    guard statusGeneration == gen else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        pillState = .idle
+                    }
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    pillState = .idle
+                }
+            }
+        }
+    }
+}
+
+@available(macOS 12.0, *)
+private struct AboutLinkRow: View {
+    let symbol: String
+    let title: String
+    let url: URL
+
+    @State private var isHovering = false
+
+    var body: some View {
         Button(action: {
             NSWorkspace.shared.open(url)
         }) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.accentColor)
-                    .frame(width: 18)
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.accentColor.opacity(isHovering ? 0.18 : 0.12))
+                        .frame(width: 24, height: 24)
+                    Image(systemName: symbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
                 Text(title)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(.primary)
                 Spacer()
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(isHovering ? .primary.opacity(0.85) : .secondary.opacity(0.65))
+                    .offset(x: isHovering ? 1 : 0, y: isHovering ? -1 : 0)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
+            .background(Color.primary.opacity(isHovering ? 0.06 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+// MARK: - In-App Update Installer Dialog
+
+@available(macOS 12.0, *)
+final class UpdateInstallerStore: ObservableObject {
+    let currentVersion: String
+    @Published var package: UpdatePackage
+    @Published var state: AppUpdateInstallState = .idle
+
+    private var installer: AppUpdateInstaller?
+    private let onReadyToTerminate: () -> Void
+
+    init(
+        currentVersion: String,
+        package: UpdatePackage,
+        onReadyToTerminate: @escaping () -> Void
+    ) {
+        self.currentVersion = currentVersion
+        self.package = package
+        self.onReadyToTerminate = onReadyToTerminate
+    }
+
+    var canReplacePackage: Bool {
+        switch state {
+        case .idle, .failed, .cancelled:
+            return true
+        case .downloading, .verifyingChecksum, .extracting, .installing:
+            return false
+        }
+    }
+
+    var isBusy: Bool {
+        switch state {
+        case .downloading, .verifyingChecksum, .extracting, .installing:
+            return true
+        case .idle, .failed, .cancelled:
+            return false
+        }
+    }
+
+    var canCancel: Bool {
+        switch state {
+        case .downloading, .verifyingChecksum, .extracting:
+            return true
+        case .idle, .installing, .failed, .cancelled:
+            return false
+        }
+    }
+
+    func updatePackage(_ newPackage: UpdatePackage) {
+        package = newPackage
+        state = .idle
+    }
+
+    func startInstall() {
+        guard let downloadURL = package.downloadURL else {
+            NSWorkspace.shared.open(package.releaseURL)
+            return
+        }
+        guard !isBusy else { return }
+
+        let runner = AppUpdateInstaller()
+        self.installer = runner
+        runner.startInstall(
+            downloadURL: downloadURL,
+            sha256URL: package.sha256URL,
+            onStateChange: { [weak self] newState in
+                self?.state = newState
+            },
+            onReadyToTerminate: { [weak self] in
+                self?.onReadyToTerminate()
+            }
+        )
+    }
+
+    func cancelIfActive() {
+        guard canCancel else { return }
+        installer?.cancel()
+        installer = nil
+    }
+}
+
+@available(macOS 12.0, *)
+struct UpdateInstallerView: View {
+    @ObservedObject var store: UpdateInstallerStore
+    var onLayoutChange: () -> Void
+    var onClose: () -> Void
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useKB, .useMB, .useGB]
+        f.countStyle = .file
+        return f
+    }()
+
+    private var normalizedTargetVersion: String {
+        let v = store.package.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.hasPrefix("v") || v.hasPrefix("V") ? v : "v\(v)"
+    }
+
+    private var downloadFraction: Double? {
+        guard case .downloading(let received, let total) = store.state, total > 0 else {
+            return nil
+        }
+        return min(max(Double(received) / Double(total), 0), 1)
+    }
+
+    private var downloadDetailText: String? {
+        guard case .downloading(let received, let total) = store.state else {
+            return nil
+        }
+        let receivedText = Self.byteFormatter.string(fromByteCount: received)
+        if total > 0 {
+            let totalText = Self.byteFormatter.string(fromByteCount: total)
+            let percent = Int((min(max(Double(received) / Double(total), 0), 1) * 100).rounded())
+            return "\(receivedText) / \(totalText) · \(percent)%"
+        }
+        return received > 0 ? receivedText : nil
+    }
+
+    private var busyStatusLabel: String {
+        switch store.state {
+        case .downloading:
+            return t("ui_update_status_downloading")
+        case .verifyingChecksum:
+            return t("ui_update_status_verifying")
+        case .extracting:
+            return t("ui_update_status_extracting")
+        case .installing:
+            return t("ui_update_status_installing")
+        default:
+            return ""
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                if let icon = NSImage(named: NSImage.applicationIconName) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 52, height: 52)
+                        .shadow(color: Color.black.opacity(0.22), radius: 8, x: 0, y: 3)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(t("update_available_title"))
+                        .font(.system(size: 16, weight: .bold))
+                    HStack(spacing: 6) {
+                        if !store.currentVersion.isEmpty {
+                            Text(store.currentVersion)
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundColor(.secondary)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary.opacity(0.75))
+                        }
+                        Text(normalizedTargetVersion)
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule().fill(Color.accentColor.opacity(0.14))
+                            )
+                    }
+                    if store.package.sha256URL != nil {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.green)
+                            Text(t("ui_update_sha256_verified_hint"))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let notes = store.package.releaseNotes, !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(t("ui_update_release_notes"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    ScrollView {
+                        Text(notes)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.primary.opacity(0.9))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(10)
+                    }
+                    .frame(maxHeight: 140)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.primary.opacity(0.045))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                    )
+                }
+            }
+
+            if store.isBusy {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(busyStatusLabel)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.primary)
+                        Spacer(minLength: 6)
+                        if let detail = downloadDetailText {
+                            Text(detail)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if let fraction = downloadFraction {
+                        ProgressView(value: fraction)
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                    }
+                }
+                .padding(11)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.primary.opacity(0.045))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
+            } else if case .failed(let message) = store.state {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(.orange)
+                        .padding(.top, 1)
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
+                )
+            }
+
+            footerButtons
+                .padding(.top, 2)
+        }
+        .padding(.top, 28)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
+        .frame(width: 400)
+        .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: store.state) { _ in
+            onLayoutChange()
+        }
+        .onChange(of: store.package) { _ in
+            onLayoutChange()
+        }
+    }
+
+    @ViewBuilder
+    private var footerButtons: some View {
+        switch store.state {
+        case .idle, .cancelled:
+            HStack(spacing: 8) {
+                Button(t("open_releases")) {
+                    NSWorkspace.shared.open(store.package.releaseURL)
+                }
+                .controlSize(.regular)
+
+                Spacer()
+
+                Button(t("ui_update_later")) {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                if store.package.downloadURL != nil {
+                    Button(t("ui_update_install_now")) {
+                        store.startInstall()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button(t("open_releases")) {
+                        NSWorkspace.shared.open(store.package.releaseURL)
+                        onClose()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        case .downloading, .verifyingChecksum, .extracting:
+            HStack {
+                Spacer()
+                Button(t("cancel")) {
+                    store.cancelIfActive()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        case .installing:
+            HStack {
+                Spacer()
+                Button(t("ui_update_restarting_btn")) {}
+                    .disabled(true)
+            }
+        case .failed:
+            HStack(spacing: 8) {
+                Button(t("ui_update_download_in_browser")) {
+                    NSWorkspace.shared.open(store.package.downloadURL ?? store.package.releaseURL)
+                }
+                Spacer()
+                Button(t("ui_close")) {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(t("ui_update_retry")) {
+                    store.startInstall()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
     }
 }
 

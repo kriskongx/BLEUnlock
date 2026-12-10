@@ -176,6 +176,7 @@ run_tests() {
         BLEUnlock/BLE.swift \
         BLEUnlock/FeatureModels.swift \
         BLEUnlock/HotKeyManager.swift \
+        BLEUnlock/AppUpdateInstaller.swift \
         Tests/features_test.swift \
         -framework Cocoa \
         -framework Carbon \

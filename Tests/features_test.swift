@@ -579,6 +579,106 @@ struct FeatureTests {
         expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://calibrate")!) == .openCalibration, "bleunlock://calibrate must parse to .openCalibration")
         expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://status")!) == .exportStatus, "bleunlock://status must parse to .exportStatus")
 
-        print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, and calibration checks")
+        // 30. In-app update release parser, SHA-256 verification, and bundle validation
+        let releaseJSON = """
+        {
+          "tag_name": "v1.18.0",
+          "html_url": "https://github.com/kriskongx/BLEUnlock/releases/tag/v1.18.0",
+          "body": "## What's New\\n- In-app updater\\n",
+          "assets": [
+            {
+              "name": "BLEUnlock-v1.18.0.dmg",
+              "browser_download_url": "https://github.com/kriskongx/BLEUnlock/releases/download/v1.18.0/BLEUnlock-v1.18.0.dmg"
+            },
+            {
+              "name": "BLEUnlock-v1.18.0.dmg.sha256",
+              "browser_download_url": "https://github.com/kriskongx/BLEUnlock/releases/download/v1.18.0/BLEUnlock-v1.18.0.dmg.sha256"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedRelease = UpdateReleaseParser.parseReleaseInfo(from: releaseJSON)
+        expect(parsedRelease?.version == "v1.18.0", "Release parser should extract tag_name")
+        expect(parsedRelease?.releaseNotes == "## What's New\n- In-app updater", "Release parser should trim body notes")
+        let pkg = parsedRelease.map { UpdateReleaseParser.makePackage(from: $0) }
+        expect(pkg?.downloadURL?.lastPathComponent == "BLEUnlock-v1.18.0.dmg", "Package should pick .dmg download URL")
+        expect(pkg?.sha256URL?.lastPathComponent == "BLEUnlock-v1.18.0.dmg.sha256", "Package should match corresponding .dmg.sha256 asset")
+
+        expect(AppUpdateInstaller.isAllowedDownloadURL(URL(string: "https://github.com/a/b.dmg")!), "HTTPS download URL must be allowed")
+        expect(!AppUpdateInstaller.isAllowedDownloadURL(URL(string: "http://github.com/a/b.dmg")!), "HTTP download URL must be rejected")
+        expect(!AppUpdateInstaller.isAllowedDownloadURL(URL(string: "file:///tmp/a.dmg")!), "file:// URL must be rejected")
+
+        let sampleHash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        let otherHash  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let multiLineSHA = """
+        \(otherHash)  other.zip
+        \(sampleHash.uppercased())  *BLEUnlock-v1.18.0.dmg
+        """
+        expect(AppUpdateInstaller.parseSHA256Text(multiLineSHA, expectedFilename: "BLEUnlock-v1.18.0.dmg") == sampleHash,
+               "SHA-256 parser should match exact filename and lowercase hex")
+        expect(AppUpdateInstaller.parseSHA256Text("  \(sampleHash)  \n") == sampleHash,
+               "SHA-256 parser should accept bare 64-hex line")
+        expect(AppUpdateInstaller.parseSHA256Text("not-a-valid-hash file.dmg") == nil,
+               "SHA-256 parser must reject invalid hex")
+
+        let tmpUpdateDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BLEUnlock-UpdateTests-\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: tmpUpdateDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpUpdateDir) }
+
+        let helloFile = tmpUpdateDir.appendingPathComponent("hello.bin")
+        try! Data("hello".utf8).write(to: helloFile)
+        let computedHelloHash = try! AppUpdateInstaller.sha256Hex(of: helloFile)
+        expect(computedHelloHash == sampleHash, "Streaming SHA-256 of 'hello' must match standard vector")
+
+        expect(AppUpdateInstaller.resolveInstallDestination(currentBundleURL: URL(fileURLWithPath: "/Applications/BLEUnlock.app")).path == "/Applications/BLEUnlock.app",
+               "Installed /Applications bundle should update in place")
+        expect(AppUpdateInstaller.resolveInstallDestination(currentBundleURL: URL(fileURLWithPath: "/Volumes/BLEUnlock/BLEUnlock.app")).path == "/Applications/BLEUnlock.app",
+               "Running from mounted /Volumes DMG should install into /Applications/BLEUnlock.app")
+        expect(AppUpdateInstaller.resolveInstallDestination(currentBundleURL: URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/BLEUnlock.app")).path == "/Applications/BLEUnlock.app",
+               "AppTranslocation path should redirect install to /Applications/BLEUnlock.app")
+
+        let plistXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>system-entities</key>
+          <array>
+            <dict><key>dev-entry</key><string>/dev/disk5</string></dict>
+            <dict><key>dev-entry</key><string>/dev/disk5s1</string><key>mount-point</key><string>/Volumes/BLEUnlock 1</string></dict>
+          </array>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+        expect(AppUpdateInstaller.parseMountPoint(fromHdiutilPlistData: plistXML)?.path == "/Volumes/BLEUnlock 1",
+               "hdiutil plist parser should extract mount-point cleanly")
+
+        let fakeApp = tmpUpdateDir.appendingPathComponent("BLEUnlock.app", isDirectory: true)
+        let fakeContents = fakeApp.appendingPathComponent("Contents", isDirectory: true)
+        let fakeMacOS = fakeContents.appendingPathComponent("MacOS", isDirectory: true)
+        try! FileManager.default.createDirectory(at: fakeMacOS, withIntermediateDirectories: true)
+        let infoDict: [String: Any] = [
+            "CFBundleIdentifier": "com.github.Skyearn.BLEUnlock",
+            "CFBundleExecutable": "BLEUnlock",
+            "CFBundleShortVersionString": "1.18.0"
+        ]
+        let infoData = try! PropertyListSerialization.data(fromPropertyList: infoDict, format: .xml, options: 0)
+        try! infoData.write(to: fakeContents.appendingPathComponent("Info.plist"))
+        try! Data("#!/bin/sh\n".utf8).write(to: fakeMacOS.appendingPathComponent("BLEUnlock"))
+
+        let validated = try? AppUpdateInstaller.validateAppBundle(
+            at: fakeApp,
+            expectedBundleIdentifiers: ["com.github.Skyearn.BLEUnlock"]
+        )
+        expect(validated?.bundleID == "com.github.Skyearn.BLEUnlock" && validated?.version == "1.18.0",
+               "Valid mock app bundle should pass bundle validation")
+        let mismatched = try? AppUpdateInstaller.validateAppBundle(
+            at: fakeApp,
+            expectedBundleIdentifiers: ["com.other.App"]
+        )
+        expect(mismatched == nil, "Mismatched bundle identifier must fail validation")
+
+        print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, updater, and calibration checks")
     }
 }

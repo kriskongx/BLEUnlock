@@ -15,10 +15,12 @@ private var notified = false
 private var lastCheckAt = UserDefaults.standard.double(forKey: lastUpdateCheckKey)
 private let pendingUpdateVersionKey = "pendingUpdateVersion"
 private let pendingUpdateDownloadURLKey = "pendingUpdateDownloadURL"
+private let pendingUpdateSHA256URLKey = "pendingUpdateSHA256URL"
 private let pendingUpdateReleaseURLKey = "pendingUpdateReleaseURL"
+private let pendingUpdateReleaseNotesKey = "pendingUpdateReleaseNotes"
 
 enum UpdateCheckResult {
-    case available(version: String, downloadURL: URL?, releaseURL: URL)
+    case available(UpdatePackage)
     case upToDate
     case failure(String)
 }
@@ -26,18 +28,19 @@ enum UpdateCheckResult {
 struct PendingUpdate {
     let version: String
     let downloadURL: URL?
+    let sha256URL: URL?
     let releaseURL: URL
-}
+    let releaseNotes: String?
 
-private struct ReleaseAsset {
-    let name: String
-    let downloadURL: URL
-}
-
-private struct ReleaseInfo {
-    let version: String
-    let releaseURL: URL
-    let assets: [ReleaseAsset]
+    var package: UpdatePackage {
+        UpdatePackage(
+            version: version,
+            downloadURL: downloadURL,
+            sha256URL: sha256URL,
+            releaseURL: releaseURL,
+            releaseNotes: releaseNotes
+        )
+    }
 }
 
 func checkUpdate(force: Bool = false, completion: ((UpdateCheckResult) -> Void)? = nil) {
@@ -79,17 +82,35 @@ func pendingUpdate() -> PendingUpdate? {
     }
 
     let downloadURL = prefs.string(forKey: pendingUpdateDownloadURLKey).flatMap(URL.init(string:))
-    return PendingUpdate(version: version, downloadURL: downloadURL, releaseURL: releaseURL)
+    let sha256URL = prefs.string(forKey: pendingUpdateSHA256URLKey).flatMap(URL.init(string:))
+    let releaseNotes = prefs.string(forKey: pendingUpdateReleaseNotesKey)
+    return PendingUpdate(
+        version: version,
+        downloadURL: downloadURL,
+        sha256URL: sha256URL,
+        releaseURL: releaseURL,
+        releaseNotes: releaseNotes
+    )
 }
 
-func savePendingUpdate(version: String, downloadURL: URL?, releaseURL: URL) {
+func savePendingUpdate(_ package: UpdatePackage) {
     let prefs = UserDefaults.standard
-    prefs.set(version, forKey: pendingUpdateVersionKey)
-    prefs.set(releaseURL.absoluteString, forKey: pendingUpdateReleaseURLKey)
-    if let downloadURL {
+    prefs.set(package.version, forKey: pendingUpdateVersionKey)
+    prefs.set(package.releaseURL.absoluteString, forKey: pendingUpdateReleaseURLKey)
+    if let downloadURL = package.downloadURL {
         prefs.set(downloadURL.absoluteString, forKey: pendingUpdateDownloadURLKey)
     } else {
         prefs.removeObject(forKey: pendingUpdateDownloadURLKey)
+    }
+    if let sha256URL = package.sha256URL {
+        prefs.set(sha256URL.absoluteString, forKey: pendingUpdateSHA256URLKey)
+    } else {
+        prefs.removeObject(forKey: pendingUpdateSHA256URLKey)
+    }
+    if let releaseNotes = package.releaseNotes, !releaseNotes.isEmpty {
+        prefs.set(releaseNotes, forKey: pendingUpdateReleaseNotesKey)
+    } else {
+        prefs.removeObject(forKey: pendingUpdateReleaseNotesKey)
     }
 }
 
@@ -97,7 +118,9 @@ func clearPendingUpdate() {
     let prefs = UserDefaults.standard
     prefs.removeObject(forKey: pendingUpdateVersionKey)
     prefs.removeObject(forKey: pendingUpdateDownloadURLKey)
+    prefs.removeObject(forKey: pendingUpdateSHA256URLKey)
     prefs.removeObject(forKey: pendingUpdateReleaseURLKey)
+    prefs.removeObject(forKey: pendingUpdateReleaseNotesKey)
 }
 
 private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void)? = nil) {
@@ -118,7 +141,7 @@ private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void
             return
         }
 
-        guard let releaseInfo = parseReleaseInfo(from: data) else {
+        guard let releaseInfo = UpdateReleaseParser.parseReleaseInfo(from: data) else {
             DispatchQueue.main.async {
                 completion?(.failure("Invalid GitHub release response"))
             }
@@ -135,27 +158,6 @@ private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void
     task.resume()
 }
 
-private func parseReleaseInfo(from data: Data) -> ReleaseInfo? {
-    guard let json = try? JSONSerialization.jsonObject(with: data),
-          let dict = json as? [String: Any],
-          let version = dict["tag_name"] as? String,
-          let htmlURLString = dict["html_url"] as? String,
-          let releaseURL = URL(string: htmlURLString) else {
-        return nil
-    }
-
-    let assets = (dict["assets"] as? [[String: Any]] ?? []).compactMap { assetDict -> ReleaseAsset? in
-        guard let name = assetDict["name"] as? String,
-              let downloadURLString = assetDict["browser_download_url"] as? String,
-              let downloadURL = URL(string: downloadURLString) else {
-            return nil
-        }
-        return ReleaseAsset(name: name, downloadURL: downloadURL)
-    }
-
-    return ReleaseInfo(version: version, releaseURL: releaseURL, assets: assets)
-}
-
 private func compareVersions(releaseInfo: ReleaseInfo, shouldNotify: Bool) -> UpdateCheckResult {
     guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
         return .failure("Missing app version")
@@ -166,16 +168,8 @@ private func compareVersions(releaseInfo: ReleaseInfo, shouldNotify: Bool) -> Up
             notifyUpdateAvailable()
             notified = true
         }
-        return .available(version: releaseInfo.version,
-                          downloadURL: latestDMGDownloadURL(from: releaseInfo.assets),
-                          releaseURL: releaseInfo.releaseURL)
+        return .available(UpdateReleaseParser.makePackage(from: releaseInfo))
     }
 
     return .upToDate
-}
-
-private func latestDMGDownloadURL(from assets: [ReleaseAsset]) -> URL? {
-    assets.first {
-        $0.name.lowercased().hasSuffix(".dmg")
-    }?.downloadURL
 }

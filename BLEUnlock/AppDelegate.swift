@@ -3982,39 +3982,80 @@ struct DeviceMenuItemView {
     }
 
     @objc func checkForUpdates() {
+        performCheckForUpdates(presentingWindow: nil, suppressUpToDateModal: false, completion: nil)
+    }
+
+    func performCheckForUpdates(
+        presentingWindow: NSWindow? = nil,
+        suppressUpToDateModal: Bool = false,
+        completion: ((UpdateCheckResult) -> Void)?
+    ) {
         checkUpdate(force: true) { [weak self] result in
             DispatchQueue.main.async {
+                completion?(result)
                 guard let self = self else { return }
+                let hostWindow: NSWindow? = (presentingWindow?.isVisible == true) ? presentingWindow : nil
                 switch result {
-                case .available(let version, let downloadURL, let releaseURL):
-                    savePendingUpdate(version: version, downloadURL: downloadURL, releaseURL: releaseURL)
+                case .available(let package):
+                    savePendingUpdate(package)
                     self.refreshUpdateMenuItems()
+                    if #available(macOS 12.0, *), let ui = self.modernUI as? ModernUIController {
+                        ui.openUpdateInstallerDialog(package: package)
+                        return
+                    }
                     let alert = NSAlert()
                     alert.messageText = t("update_available_title")
-                    alert.informativeText = String(format: t("update_available_message"), version)
+                    alert.informativeText = String(format: t("update_available_message"), package.version)
                     alert.window.title = "BLEUnlock"
-                    if downloadURL != nil {
+                    if package.downloadURL != nil {
                         alert.addButton(withTitle: t("download_update"))
                     }
                     alert.addButton(withTitle: t("open_releases"))
                     alert.addButton(withTitle: t("cancel"))
-                    NSApp.activate(ignoringOtherApps: true)
-                    let response = alert.runModal()
-                    if response == .alertFirstButtonReturn {
-                        if let downloadURL {
-                            NSWorkspace.shared.open(downloadURL)
-                        } else {
-                            NSWorkspace.shared.open(releaseURL)
+                    let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+                        if response == .alertFirstButtonReturn {
+                            if let downloadURL = package.downloadURL {
+                                NSWorkspace.shared.open(downloadURL)
+                            } else {
+                                NSWorkspace.shared.open(package.releaseURL)
+                            }
+                        } else if package.downloadURL != nil && response == .alertSecondButtonReturn {
+                            NSWorkspace.shared.open(package.releaseURL)
                         }
-                    } else if downloadURL != nil && response == .alertSecondButtonReturn {
-                        NSWorkspace.shared.open(releaseURL)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
+                    if let hostWindow {
+                        alert.beginSheetModal(for: hostWindow, completionHandler: handleResponse)
+                    } else {
+                        handleResponse(alert.runModal())
                     }
                 case .upToDate:
                     clearPendingUpdate()
                     self.refreshUpdateMenuItems()
-                    self.infoModal(t("update_up_to_date"))
+                    if !suppressUpToDateModal {
+                        if let hostWindow {
+                            let alert = NSAlert()
+                            alert.messageText = t("update_up_to_date")
+                            alert.window.title = "BLEUnlock"
+                            alert.addButton(withTitle: t("ok"))
+                            NSApp.activate(ignoringOtherApps: true)
+                            alert.beginSheetModal(for: hostWindow, completionHandler: nil)
+                        } else {
+                            self.infoModal(t("update_up_to_date"))
+                        }
+                    }
                 case .failure(let message):
-                    self.errorModal(t("update_check_failed"), info: message)
+                    if let hostWindow {
+                        let alert = NSAlert()
+                        alert.messageText = t("update_check_failed")
+                        alert.informativeText = message
+                        alert.window.title = "BLEUnlock"
+                        alert.addButton(withTitle: t("ok"))
+                        NSApp.activate(ignoringOtherApps: true)
+                        alert.beginSheetModal(for: hostWindow, completionHandler: nil)
+                    } else {
+                        self.errorModal(t("update_check_failed"), info: message)
+                    }
                 }
             }
         }
@@ -4031,8 +4072,8 @@ struct DeviceMenuItemView {
                 }
 
                 switch result {
-                case .available(let version, let downloadURL, let releaseURL):
-                    savePendingUpdate(version: version, downloadURL: downloadURL, releaseURL: releaseURL)
+                case .available(let package):
+                    savePendingUpdate(package)
                 case .upToDate:
                     clearPendingUpdate()
                 case .failure:
