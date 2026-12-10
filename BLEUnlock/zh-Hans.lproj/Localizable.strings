@@ -104,6 +104,8 @@
 "ui_permission_bluetooth_caption" = "用于扫描附近设备并检测信号距离";
 "ui_permission_accessibility" = "辅助功能";
 "ui_permission_accessibility_caption" = "用于靠近时自动解锁或唤醒屏幕";
+"ui_permission_keychain" = "钥匙串静默访问";
+"ui_permission_keychain_caption" = "确保锁屏自动输密码与后台 WebDAV 备份免弹窗";
 "ui_permission_granted" = "已授权";
 "ui_permission_open_settings" = "前往设置";
 "ui_permission_recheck" = "重新检测";
@@ -190,6 +192,7 @@
 "ui_log_empty" = "暂无符合条件的运行日志";
 "ui_log_count" = "共 %d 条日志（仅内存保存，最多 400 条）";
 "ui_log_copy" = "复制诊断与日志";
+"ui_log_open_file" = "打开日志文件";
 "ui_log_copied" = "已复制到剪贴板";
 "ui_diag_lock_disabled" = "自动锁屏已关闭（请在「解锁与锁定」中开启）";
 "ui_diag_no_devices" = "未选择任何监控设备";
@@ -231,6 +234,7 @@
 "ui_preferences_plain" = "偏好设置";
 "ui_about_tagline" = "通过蓝牙信号距离自动解锁与锁定你的 Mac";
 "ui_about_homepage" = "项目主页 (GitHub)";
+"ui_assertion_active_header" = "当前持有防休眠断言";
 "ui_assertion_detected_now" = "当前检测到拦截进程：%@";
 "ui_assertion_input_placeholder" = "输入进程或应用名（如 Antigravity）";
 "ui_assertion_whitelist_btn" = "白名单";
@@ -287,11 +291,17 @@
 "ui_trigger_manual" = "手动";
 "ui_trigger_unlocked" = "解锁";
 "ui_chart_expand_btn" = "放大";
-"ui_chart_expand_help" = "点击放大查看 60 秒实时信号曲线";
+"ui_chart_expand_help" = "点击放大查看实时信号波动（最长 30 分钟）";
 "ui_chart_hover_hint" = "移动鼠标到曲线上查看精确时间与信号值";
 "ui_chart_legend_rssi" = "实时 RSSI";
 "ui_chart_now" = "现在";
+"ui_chart_range_15m" = "15分";
+"ui_chart_range_1m" = "1分";
+"ui_chart_range_30m" = "30分";
+"ui_chart_range_5m" = "5分";
+"ui_chart_range_title" = "时间范围";
 "ui_chart_stats_summary" = "最强 %d · 均值 %d · 最弱 %d dBm（%d 个采样）";
+"ui_chart_window_title" = "实时信号波动";
 "ui_schedule_state_active" = "当前生效中";
 "ui_schedule_state_inactive" = "当前非生效时段";
 "ui_webdav_filename_label" = "备份文件名";
@@ -323,6 +333,8 @@
 "ui_event_notif_summary_none_enabled" = "已添加 %d 个渠道，当前均未启用";
 "ui_manage_ellipsis" = "管理…";
 "ui_notif_add_channel" = "添加渠道";
+"ui_all_devices_lock_label" = "全部 %d 台设备（最后：%@）";
+"ui_all_devices_lock_label_short" = "全部 %d 台设备";
 "ui_notif_body_device" = "设备：%@";
 "ui_notif_body_host" = "主机：%@";
 "ui_notif_body_rssi" = "信号：%d dBm";
@@ -429,6 +441,8 @@
 "ui_prelock_countdown_subtitle_mins" = "移动鼠标、按键或点击取消（暂缓 %d 分钟）";
 "ui_prelock_countdown_subtitle_secs" = "移动鼠标、按键或点击取消（暂缓 %d 秒）";
 "ui_chart_overlay_btn" = "多设备叠加";
+"ui_chart_pause_btn" = "暂停";
+"ui_chart_paused_btn" = "已暂停";
 "ui_chart_export_csv" = "导出 CSV";
 "ui_script_notify_on_fail" = "脚本失败时推送告警";
 "ui_script_stop_btn" = "停止";
@@ -490,6 +504,7 @@
 "ui_backup_diff_identical" = "备份文件与当前配置完全一致，无差异项。";
 "ui_backup_diff_apply_btn" = "确认还原";
 "ui_profiles_row_title" = "Wi-Fi 情景模式";
+"ui_active_profile_sync_banner" = "当前情景：%@ · 调整阈值将自动同步到该情景";
 "ui_profiles_summary_active" = "当前生效：%@";
 "ui_profiles_summary_empty" = "按连接的 Wi-Fi 自动切换阈值与锁屏策略";
 "ui_profiles_summary_count" = "已配置 %d 个情景模式";

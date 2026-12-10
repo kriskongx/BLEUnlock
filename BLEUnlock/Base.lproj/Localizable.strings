@@ -104,6 +104,8 @@
 "ui_permission_bluetooth_caption" = "Scan nearby devices and measure proximity";
 "ui_permission_accessibility" = "Accessibility";
 "ui_permission_accessibility_caption" = "Type unlock password or wake the lock screen";
+"ui_permission_keychain" = "Keychain Silent Access";
+"ui_permission_keychain_caption" = "Allows lock-screen password unlock and background WebDAV backup without prompts";
 "ui_permission_granted" = "Granted";
 "ui_permission_open_settings" = "Open Settings";
 "ui_permission_recheck" = "Recheck";
@@ -190,6 +192,7 @@
 "ui_log_empty" = "No matching log entries";
 "ui_log_count" = "%d log entries (in-memory, up to 400)";
 "ui_log_copy" = "Copy Diagnostics & Logs";
+"ui_log_open_file" = "Reveal Log File";
 "ui_log_copied" = "Copied";
 "ui_diag_lock_disabled" = "Auto-lock is disabled";
 "ui_diag_no_devices" = "No monitored devices selected";
@@ -231,6 +234,7 @@
 "ui_preferences_plain" = "Preferences";
 "ui_about_tagline" = "Automatically unlock and lock your Mac via Bluetooth proximity";
 "ui_about_homepage" = "Project Homepage (GitHub)";
+"ui_assertion_active_header" = "Active Display Assertions";
 "ui_assertion_detected_now" = "Active blocker detected: %@";
 "ui_assertion_input_placeholder" = "Enter app or process name (e.g. Antigravity)";
 "ui_assertion_whitelist_btn" = "Whitelist";
@@ -287,11 +291,17 @@
 "ui_trigger_manual" = "Manual";
 "ui_trigger_unlocked" = "Unlock";
 "ui_chart_expand_btn" = "Expand";
-"ui_chart_expand_help" = "Click to open full 60s live RSSI chart";
+"ui_chart_expand_help" = "Click to open live RSSI waveform chart (up to 30m)";
 "ui_chart_hover_hint" = "Hover over the chart to inspect exact samples";
 "ui_chart_legend_rssi" = "Live RSSI";
 "ui_chart_now" = "Now";
+"ui_chart_range_15m" = "15m";
+"ui_chart_range_1m" = "1m";
+"ui_chart_range_30m" = "30m";
+"ui_chart_range_5m" = "5m";
+"ui_chart_range_title" = "Time Range";
 "ui_chart_stats_summary" = "Peak %d · Avg %d · Min %d dBm (%d samples)";
+"ui_chart_window_title" = "Live Signal Waveform";
 "ui_schedule_state_active" = "Active Now";
 "ui_schedule_state_inactive" = "Outside Window";
 "ui_webdav_filename_label" = "File Name";
@@ -323,6 +333,8 @@
 "ui_event_notif_summary_none_enabled" = "%d channel(s) added, none enabled";
 "ui_manage_ellipsis" = "Manage…";
 "ui_notif_add_channel" = "Add Channel";
+"ui_all_devices_lock_label" = "All %d devices (last: %@)";
+"ui_all_devices_lock_label_short" = "All %d devices";
 "ui_notif_body_device" = "Device: %@";
 "ui_notif_body_host" = "Host: %@";
 "ui_notif_body_rssi" = "RSSI: %d dBm";
@@ -429,6 +441,8 @@
 "ui_prelock_countdown_subtitle_mins" = "Move mouse, press a key, or click Cancel (snooze %d min)";
 "ui_prelock_countdown_subtitle_secs" = "Move mouse, press a key, or click Cancel (snooze %ds)";
 "ui_chart_overlay_btn" = "Compare All";
+"ui_chart_pause_btn" = "Pause";
+"ui_chart_paused_btn" = "Paused";
 "ui_chart_export_csv" = "Export CSV";
 "ui_script_notify_on_fail" = "Push alert on script failure";
 "ui_script_stop_btn" = "Stop";
@@ -490,6 +504,7 @@
 "ui_backup_diff_identical" = "Incoming backup matches your current configuration.";
 "ui_backup_diff_apply_btn" = "Apply Restore";
 "ui_profiles_row_title" = "Wi-Fi Context Profiles";
+"ui_active_profile_sync_banner" = "Active Profile: %@ · Threshold changes sync automatically";
 "ui_profiles_summary_active" = "Active: %@";
 "ui_profiles_summary_empty" = "Auto-switch thresholds by Wi-Fi network";
 "ui_profiles_summary_count" = "%d profile(s) configured";
