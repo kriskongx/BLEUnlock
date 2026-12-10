@@ -447,16 +447,24 @@ extension AppDelegate {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
-    func fetchBackupEncryptionPassphrase() -> String? {
+    func fetchBackupEncryptionPassphrase(allowInteraction: Bool = true) -> String? {
+        if let cached = backupCryptoPassphraseCache {
+            return cached
+        }
         var query = backupCryptoKeychainQuery()
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        if !allowInteraction {
+            query[String(kSecUseAuthenticationUI)] = kSecUseAuthenticationUIFail
+        }
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        backupCryptoPassphraseCache = value
+        return value
     }
 
     func storeBackupEncryptionPassphrase(_ passphrase: String) {
@@ -467,10 +475,13 @@ extension AppDelegate {
         query[String(kSecAttrLabel)] = "BLEUnlock Backup Passphrase"
         query[String(kSecAttrAccessible)] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         query[String(kSecValueData)] = data
-        SecItemAdd(query as CFDictionary, nil)
+        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+            backupCryptoPassphraseCache = trimmed
+        }
     }
 
     func deleteBackupEncryptionPassphrase() {
+        backupCryptoPassphraseCache = nil
         SecItemDelete(backupCryptoKeychainQuery() as CFDictionary)
     }
 
@@ -483,6 +494,13 @@ extension AppDelegate {
             guard let self = self else { return }
             let latestCfg = self.webDAVConfig()
             guard latestCfg.autoBackupEnabled, !latestCfg.serverURL.isEmpty else { return }
+            // Avoid triggering a hidden Keychain UI prompt while the screen is locked.
+            if self.isScreenLocked() && self.webDAVPasswordCache == nil && self.hasWebDAVPassword() {
+                if self.fetchWebDAVPassword(allowInteraction: false) == nil {
+                    AppLogger.shared.log(.system, "锁屏状态下暂缓 WebDAV 自动备份（钥匙串密码待桌面授权）", dedupWindow: 30)
+                    return
+                }
+            }
             self.uploadBackupToWebDAV(config: latestCfg, passwordInput: "", passphraseInput: "") { result in
                 if case .failure(let err) = result {
                     AppLogger.shared.log(.system, "WebDAV 自动备份失败：\(err.localizedDescription)")
@@ -514,16 +532,24 @@ extension AppDelegate {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
-    func fetchWebDAVPassword() -> String? {
+    func fetchWebDAVPassword(allowInteraction: Bool = true) -> String? {
+        if let cached = webDAVPasswordCache {
+            return cached
+        }
         var query = webDAVKeychainQuery()
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        if !allowInteraction {
+            query[String(kSecUseAuthenticationUI)] = kSecUseAuthenticationUIFail
+        }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        webDAVPasswordCache = value
+        return value
     }
 
     func storeWebDAVPassword(_ password: String) {
@@ -533,10 +559,13 @@ extension AppDelegate {
         query[String(kSecAttrLabel)] = "BLEUnlock WebDAV"
         query[String(kSecAttrAccessible)] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         query[String(kSecValueData)] = data
-        SecItemAdd(query as CFDictionary, nil)
+        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+            webDAVPasswordCache = password
+        }
     }
 
     func deleteWebDAVPassword() {
+        webDAVPasswordCache = nil
         SecItemDelete(webDAVKeychainQuery() as CFDictionary)
     }
 

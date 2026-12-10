@@ -384,14 +384,23 @@ info "Bundle: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "
 
 RESOLVED_SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 if [[ -z "${RESOLVED_SIGN_IDENTITY}" ]]; then
-    if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${LOCAL_CERT_NAME}\""; then
-        RESOLVED_SIGN_IDENTITY="${LOCAL_CERT_NAME}"
-    else
+    # 优先使用 Apple 官方根链证书（Developer ID / Apple Development），
+    # 可同时跨重编永久保留辅助功能权限与登录钥匙串 ACL；未配置时回退本地自签名证书。
+    RESOLVED_SIGN_IDENTITY="$(
+        security find-identity -v -p codesigning 2>/dev/null \
+            | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' \
+            | head -n 1 || true
+    )"
+    if [[ -z "${RESOLVED_SIGN_IDENTITY}" ]]; then
         RESOLVED_SIGN_IDENTITY="$(
             security find-identity -v -p codesigning 2>/dev/null \
-                | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p; s/.*"\(Apple Development:[^"]*\)".*/\1/p' \
+                | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' \
                 | head -n 1 || true
         )"
+    fi
+    if [[ -z "${RESOLVED_SIGN_IDENTITY}" ]] \
+        && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${LOCAL_CERT_NAME}\""; then
+        RESOLVED_SIGN_IDENTITY="${LOCAL_CERT_NAME}"
     fi
 fi
 
