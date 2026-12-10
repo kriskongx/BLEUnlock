@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.17.0] - 2026-12-10
+
+### Added
+
+- **Adaptive Proximity Unlock (`Watch → Password`)**: Try macOS Apple Watch Auto Unlock first on approach and automatically fall back to typing the saved Keychain password if still locked after a configurable wait window (`3–8s`), with full backup, Wi-Fi Profile, and Keychain-missing inline guidance support.
+- **Drag-and-Drop Reordering Everywhere**: Custom drag-and-drop sorting across all multi-item lists and chip collections, including Custom Scripts, Push Notification Channels, Wi-Fi Profiles, App Lock-Guard Rules, Assertion Process Whitelist, and Trusted/Profile Wi-Fi SSIDs.
+- **Multi-Range Live Signal Chart & Freeze Toggle**: Expand RSSI history retention up to 30 minutes (`1m / 5m / 15m / 30m`, default `5m`) with dynamic time-axis ticks, minute/second hover tooltips, per-range CSV export, and a Pause/Freeze button to inspect historical dips without scrolling.
+- **Persistent Rolling Runtime Logs**: Asynchronously persist diagnostic logs to `~/Library/Application Support/BLEUnlock/runtime.log` (1 MB rolling rotation, 400-line reload on launch) with a one-click **Reveal Log File** button in the Diagnostics window.
+- **Keychain Silent Access Health & Assertion App Picker**: Monitor silent Keychain readability directly in the Permissions card (with desktop one-click authorization and non-blocking lock-screen reads), add active display-assertion / running-app / `.app` picker menu to the Assertion Process Whitelist, display an active Wi-Fi Profile sync banner in Proximity settings, and export `unlockMode` plus permission/Keychain health flags in `status.json`.
+
+### Fixed
+
+- **Proximity Lock Attribution & Passive-Mode Unlock Responsiveness**: Pinpoint the exact away/lost device via `AutomaticLockSafety.decision`, clarify multi-device "All devices" lock notifications/history, switch median filtering to 3 samples with a 12-second passive sample gap and periodic locked-screen close retries so passive mode unlocks in ~3–4s instead of stalling, and treat fresh desk/hysteresis-zone readings as nearby to prevent false intruder alerts on manual unlock.
+- **macOS 14/15 Lock-Screen Wake & True-Unlock Confirmation**: Replace `Escape` wake input with non-cancelling `Right Arrow`, pace password keystrokes per character with mid-sequence unlock checks, and defer `unlocked` activity/scripts/notifications until macOS confirms `com.apple.screenIsUnlocked`.
+- **Active Wi-Fi Profile Sync & Keychain Prompt Reduction**: Auto-sync threshold/delay edits from the main Settings UI into the active Wi-Fi Profile, cache WebDAV and backup passphrases per session, and prioritize official Apple signing certificates (`Developer ID Application` / `Apple Development`) in `build.sh` so Accessibility and Keychain ACLs persist across local rebuilds.
+
+### Changed
+
+- Extracted `UnlockAndKeychainService.swift` from `AppDelegate.swift` and `SettingsDialogsUI.swift` from `SettingsUI.swift` for cleaner modularization.
+- Removed the duplicate Check for Updates button from General settings (consolidated in the About dialog), synchronized 100% English / Simplified Chinese localizations (659 keys), and expanded unit tests to 233 checks with zero warnings.
+
 ## [1.16.0] - 2026-12-08
 
 ### Added
@@ -39,6 +60,7 @@ Based on the upstream [Skyearn/BLEUnlock v1.14.6 release].
 - In-app update checks and release links now point to `kriskongx/BLEUnlock`.
 - Local version detection ignores Git tags that do not represent versions.
 
+[1.17.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.17.0
 [1.16.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.16.0
 [1.15.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.15.0
 [Skyearn/BLEUnlock v1.14.6 release]: https://github.com/Skyearn/BLEUnlock/releases/tag/v1.14.6
