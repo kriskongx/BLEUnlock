@@ -108,7 +108,7 @@ struct FeatureTests {
         expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://logs")!) == .openLogs, "Parse logs URL")
         expect(BLEUnlockURLAction.parse(URL(string: "https://example.com/lock")!) == nil, "Ignore non-bleunlock scheme")
 
-        // 8. RSSIHistoryStore windowing & UUID remapping
+        // 8. RSSIHistoryStore multi-window slicing, RSSIChartTimeRange & UUID remapping
         let hist = RSSIHistoryStore(windowSeconds: 60, maxSamplesPerDevice: 10)
         let u1 = UUID()
         let u2 = UUID()
@@ -119,6 +119,18 @@ struct FeatureTests {
         hist.remap(from: u1, to: u2)
         expect(hist.samples(for: u1, now: 175).isEmpty, "Old UUID history should be moved")
         expect(hist.samples(for: u2, now: 175).count == 2, "New UUID should inherit history")
+
+        let longHist = RSSIHistoryStore(windowSeconds: RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: 3600)
+        let u3 = UUID()
+        longHist.append(uuid: u3, rssi: -55, uptime: 100)
+        longHist.append(uuid: u3, rssi: -50, uptime: 900)
+        longHist.append(uuid: u3, rssi: -45, uptime: 1180)
+        expect(longHist.samples(for: u3, now: 1200, windowSeconds: 60).count == 1, "1m window should return only sample within 60s")
+        expect(longHist.samples(for: u3, now: 1200, windowSeconds: 300).count == 2, "5m window should return samples within 300s")
+        expect(longHist.samples(for: u3, now: 1200, windowSeconds: 1800).count == 3, "30m window should retain all 3 samples")
+        expect(RSSIChartTimeRange.formatAge(17.7) == "17.7s", "Sub-minute age formatting")
+        expect(RSSIChartTimeRange.formatAge(204) == "3m 24s", "Multi-minute age formatting")
+        expect(RSSIChartTimeRange.fiveMinutes.csvTag == "5m", "5m CSV tag")
 
         // 9. WebDAVConfig URL resolution
         let davDir = WebDAVConfig(serverURL: "https://dav.example.com/dav/BLEUnlock/", username: "u", remoteFileName: "backup.json", lastSyncAt: nil, lastSyncSummary: nil)

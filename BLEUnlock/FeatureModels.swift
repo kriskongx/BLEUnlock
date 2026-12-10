@@ -238,12 +238,58 @@ struct RSSISamplePoint: Equatable {
     let rssi: Int
 }
 
+enum RSSIChartTimeRange: Int, CaseIterable, Identifiable {
+    case oneMinute = 60
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+    case thirtyMinutes = 1800
+
+    var id: Int { rawValue }
+    var duration: TimeInterval { TimeInterval(rawValue) }
+
+    static let defaultRange: RSSIChartTimeRange = .fiveMinutes
+    static let maxWindowSeconds: TimeInterval = TimeInterval(RSSIChartTimeRange.thirtyMinutes.rawValue)
+
+    var csvTag: String {
+        switch self {
+        case .oneMinute: return "1m"
+        case .fiveMinutes: return "5m"
+        case .fifteenMinutes: return "15m"
+        case .thirtyMinutes: return "30m"
+        }
+    }
+
+    var xAxisTicks: [(Double, String)] {
+        switch self {
+        case .oneMinute:
+            return [(0.0, "-60s"), (0.25, "-45s"), (0.5, "-30s"), (0.75, "-15s")]
+        case .fiveMinutes:
+            return [(0.0, "-5m"), (0.2, "-4m"), (0.4, "-3m"), (0.6, "-2m"), (0.8, "-1m")]
+        case .fifteenMinutes:
+            return [(0.0, "-15m"), (0.2, "-12m"), (0.4, "-9m"), (0.6, "-6m"), (0.8, "-3m")]
+        case .thirtyMinutes:
+            return [(0.0, "-30m"), (0.2, "-24m"), (0.4, "-18m"), (0.6, "-12m"), (0.8, "-6m")]
+        }
+    }
+
+    static func formatAge(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 {
+            return String(format: "%.1fs", clamped)
+        }
+        let totalSecs = Int(clamped.rounded())
+        let mins = totalSecs / 60
+        let secs = totalSecs % 60
+        return String(format: "%dm %02ds", mins, secs)
+    }
+}
+
 final class RSSIHistoryStore {
     private var samplesByUUID: [UUID: [RSSISamplePoint]] = [:]
     private let windowSeconds: TimeInterval
     private let maxSamplesPerDevice: Int
 
-    init(windowSeconds: TimeInterval = 60.0, maxSamplesPerDevice: Int = 120) {
+    init(windowSeconds: TimeInterval = RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: Int = 3600) {
         self.windowSeconds = windowSeconds
         self.maxSamplesPerDevice = maxSamplesPerDevice
     }
@@ -265,9 +311,10 @@ final class RSSIHistoryStore {
         samplesByUUID[uuid] = list
     }
 
-    func samples(for uuid: UUID, now: TimeInterval) -> [RSSISamplePoint] {
+    func samples(for uuid: UUID, now: TimeInterval, windowSeconds customWindow: TimeInterval? = nil) -> [RSSISamplePoint] {
         guard let list = samplesByUUID[uuid] else { return [] }
-        let cutoff = now - windowSeconds
+        let effectiveWindow = min(windowSeconds, max(1.0, customWindow ?? windowSeconds))
+        let cutoff = now - effectiveWindow
         return list.filter { $0.uptime >= cutoff }
     }
 
@@ -2805,6 +2852,10 @@ struct ExternalStatusSnapshot: Codable, Equatable {
     let intruderSnapshotEnabled: Bool
     let intruderSnapshotCount: Int
     let powerUnplugAlertEnabled: Bool
+    let unlockMode: String?
+    let accessibilityTrusted: Bool?
+    let bluetoothAuthorized: Bool?
+    let keychainSilentAccessOK: Bool?
 }
 
 // MARK: - Activity History Insights Aggregator

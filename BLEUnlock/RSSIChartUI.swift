@@ -3,7 +3,9 @@ import SwiftUI
 import Carbon.HIToolbox
 import UniformTypeIdentifiers
 
-// MARK: - RSSI 60s Expanded Live Chart Window
+// MARK: - RSSI Expanded Live Chart Window (1m / 5m / 15m / 30m)
+
+private let rssiChartTimeRangePrefKey = "rssiChartTimeRangeSeconds"
 
 struct RSSIChartDeviceItem: Identifiable, Equatable {
     let id: UUID
@@ -25,19 +27,40 @@ final class RSSIChartDetailStore: ObservableObject {
     @Published var lockRSSI: Int? = nil
     @Published var currentRSSI: Int? = nil
     @Published var nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    @Published var timeRange: RSSIChartTimeRange
+    @Published var isPaused: Bool = false
     private var timer: Timer?
 
     init(appDelegate: AppDelegate?, initialUUID: UUID) {
         self.appDelegate = appDelegate
         self.selectedUUID = initialUUID
+        let stored = UserDefaults.standard.integer(forKey: rssiChartTimeRangePrefKey)
+        self.timeRange = RSSIChartTimeRange(rawValue: stored) ?? RSSIChartTimeRange.defaultRange
         refresh()
     }
 
+    func setTimeRange(_ range: RSSIChartTimeRange) {
+        guard timeRange != range else { return }
+        timeRange = range
+        UserDefaults.standard.set(range.rawValue, forKey: rssiChartTimeRangePrefKey)
+        refresh(preserveFrozenTimestamp: isPaused)
+    }
+
+    func togglePaused() {
+        isPaused.toggle()
+        if !isPaused {
+            refresh()
+        }
+    }
+
     func startLiveUpdates() {
-        refresh()
+        if !isPaused {
+            refresh()
+        }
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.refresh()
+            guard let self = self, !self.isPaused else { return }
+            self.refresh()
         }
         timer = t
         RunLoop.main.add(t, forMode: .common)
@@ -50,12 +73,12 @@ final class RSSIChartDetailStore: ObservableObject {
 
     func selectDevice(_ uuid: UUID) {
         selectedUUID = uuid
-        refresh()
+        refresh(preserveFrozenTimestamp: isPaused)
     }
 
     func exportCSV(overlayAll: Bool) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "BLEUnlock-rssi-60s.csv"
+        panel.nameFieldStringValue = "BLEUnlock-rssi-\(timeRange.csvTag).csv"
         panel.title = t("ui_chart_export_csv")
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -75,10 +98,10 @@ final class RSSIChartDetailStore: ObservableObject {
         try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    func refresh() {
+    func refresh(preserveFrozenTimestamp: Bool = false) {
         guard let app = appDelegate else { return }
         let ble = app.ble
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = preserveFrozenTimestamp ? nowUptime : ProcessInfo.processInfo.systemUptime
         nowUptime = now
 
         let monitoredList: [RSSIChartDeviceItem] = ble.monitoredUUIDs.map { uuid in
@@ -110,11 +133,14 @@ final class RSSIChartDetailStore: ObservableObject {
         }
 
         var map: [UUID: [RSSISamplePoint]] = [:]
+        let window = timeRange.duration
         for dev in monitoredList {
-            map[dev.id] = app.rssiHistory.samples(for: dev.id, now: now)
+            let pts = app.rssiHistory.samples(for: dev.id, now: now, windowSeconds: window)
+            map[dev.id] = preserveFrozenTimestamp ? pts.filter { $0.uptime <= now } : pts
         }
         allDeviceSamples = map
-        samples = map[selectedUUID] ?? app.rssiHistory.samples(for: selectedUUID, now: now)
+        let fallback = app.rssiHistory.samples(for: selectedUUID, now: now, windowSeconds: window)
+        samples = map[selectedUUID] ?? (preserveFrozenTimestamp ? fallback.filter { $0.uptime <= now } : fallback)
         currentRSSI = app.displayedRSSI(for: selectedUUID)
         unlockRSSI = ble.unlockRSSI != ble.UNLOCK_DISABLED ? ble.unlockRSSI : nil
         lockRSSI = ble.lockRSSI != ble.LOCK_DISABLED ? ble.lockRSSI : nil
@@ -329,9 +355,45 @@ struct RSSIChartDetailView: View {
     }
 
     private func xPos(for uptime: TimeInterval, width: CGFloat, leftPad: CGFloat, rightPad: CGFloat) -> CGFloat {
-        let start = chartStore.nowUptime - 60.0
-        let frac = max(0, min(1, (uptime - start) / 60.0))
+        let span = chartStore.timeRange.duration
+        let start = chartStore.nowUptime - span
+        let frac = max(0, min(1, (uptime - start) / span))
         return leftPad + CGFloat(frac) * max(1, width - leftPad - rightPad)
+    }
+
+    private func rangeLabel(_ range: RSSIChartTimeRange) -> String {
+        switch range {
+        case .oneMinute: return t("ui_chart_range_1m")
+        case .fiveMinutes: return t("ui_chart_range_5m")
+        case .fifteenMinutes: return t("ui_chart_range_15m")
+        case .thirtyMinutes: return t("ui_chart_range_30m")
+        }
+    }
+
+    private var timeRangeSelector: some View {
+        HStack(spacing: 2) {
+            ForEach(RSSIChartTimeRange.allCases) { range in
+                let isSelected = chartStore.timeRange == range
+                Button(action: {
+                    chartStore.setTimeRange(range)
+                }) {
+                    Text(rangeLabel(range))
+                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular).monospacedDigit())
+                        .foregroundColor(isSelected ? .white : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule().fill(isSelected ? Color.accentColor : Color.clear)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            Capsule().fill(Color.primary.opacity(0.07))
+        )
     }
 
     var body: some View {
@@ -376,6 +438,21 @@ struct RSSIChartDetailView: View {
                     }
                 }
                 Spacer(minLength: 8)
+                Button(action: {
+                    chartStore.togglePaused()
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: chartStore.isPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 9.5))
+                        Text(chartStore.isPaused ? t("ui_chart_paused_btn") : t("ui_chart_pause_btn"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundColor(chartStore.isPaused ? .white : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(chartStore.isPaused ? Color.orange : Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
                 if chartStore.devices.count > 1 {
                     Button(action: {
                         overlayAllDevices.toggle()
@@ -424,101 +501,111 @@ struct RSSIChartDetailView: View {
                 }
             }
 
-            if chartStore.devices.count > 1 {
-                HStack(spacing: 4) {
-                    if pillScrollController.canScrollLeft {
-                        Button(action: {
-                            pillScrollController.scrollBy(-160)
-                        }) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .frame(width: 20, height: 22)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.primary.opacity(0.07))
-                                )
+            HStack(spacing: 8) {
+                if chartStore.devices.count > 1 {
+                    HStack(spacing: 4) {
+                        if pillScrollController.canScrollLeft {
+                            Button(action: {
+                                pillScrollController.scrollBy(-160)
+                            }) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 20, height: 22)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.primary.opacity(0.07))
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                    }
 
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(chartStore.devices, id: \.id) { dev in
-                                    let selected = dev.id == chartStore.selectedUUID
-                                    Button(action: {
-                                        chartStore.selectDevice(dev.id)
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            proxy.scrollTo(dev.id, anchor: .center)
-                                        }
-                                    }) {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: dev.symbol)
-                                                .font(.system(size: 10.5))
-                                            Text(dev.name)
-                                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                                .lineLimit(1)
-                                            if let compact = dev.compactModel {
-                                                Text(compact)
-                                                    .font(.system(size: 10, weight: .medium))
-                                                    .foregroundColor(selected ? .white.opacity(0.88) : .secondary)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(
-                                                        Capsule().fill(selected ? Color.white.opacity(0.18) : Color.primary.opacity(0.08))
-                                                    )
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(chartStore.devices, id: \.id) { dev in
+                                        let selected = dev.id == chartStore.selectedUUID
+                                        Button(action: {
+                                            chartStore.selectDevice(dev.id)
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                proxy.scrollTo(dev.id, anchor: .center)
+                                            }
+                                        }) {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: dev.symbol)
+                                                    .font(.system(size: 10.5))
+                                                Text(dev.name)
+                                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
                                                     .lineLimit(1)
+                                                if let compact = dev.compactModel {
+                                                    Text(compact)
+                                                        .font(.system(size: 10, weight: .medium))
+                                                        .foregroundColor(selected ? .white.opacity(0.88) : .secondary)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(
+                                                            Capsule().fill(selected ? Color.white.opacity(0.18) : Color.primary.opacity(0.08))
+                                                        )
+                                                        .lineLimit(1)
+                                                }
+                                                if let r = dev.rssi {
+                                                    Text("\(r)")
+                                                        .font(.system(size: 10.5).monospacedDigit())
+                                                        .foregroundColor(selected ? .white.opacity(0.85) : .secondary)
+                                                }
                                             }
-                                            if let r = dev.rssi {
-                                                Text("\(r)")
-                                                    .font(.system(size: 10.5).monospacedDigit())
-                                                    .foregroundColor(selected ? .white.opacity(0.85) : .secondary)
-                                            }
+                                            .foregroundColor(selected ? .white : .primary.opacity(0.85))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.07))
+                                            )
+                                            .contentShape(Capsule())
                                         }
-                                        .foregroundColor(selected ? .white : .primary.opacity(0.85))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.07))
-                                        )
-                                        .contentShape(Capsule())
+                                        .buttonStyle(.plain)
+                                        .id(dev.id)
                                     }
-                                    .buttonStyle(.plain)
-                                    .id(dev.id)
+                                }
+                                .background(HorizontalScrollHelper(controller: pillScrollController))
+                            }
+                            .onAppear {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo(chartStore.selectedUUID, anchor: .center)
+                                    pillScrollController.updateCapabilities()
                                 }
                             }
-                            .background(HorizontalScrollHelper(controller: pillScrollController))
-                        }
-                        .onAppear {
-                            DispatchQueue.main.async {
-                                proxy.scrollTo(chartStore.selectedUUID, anchor: .center)
-                                pillScrollController.updateCapabilities()
+                            .onChange(of: chartStore.selectedUUID) { newID in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
                             }
                         }
-                        .onChange(of: chartStore.selectedUUID) { newID in
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                proxy.scrollTo(newID, anchor: .center)
-                            }
-                        }
-                    }
 
-                    if pillScrollController.canScrollRight {
-                        Button(action: {
-                            pillScrollController.scrollBy(160)
-                        }) {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .frame(width: 20, height: 22)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.primary.opacity(0.07))
-                                )
+                        if pillScrollController.canScrollRight {
+                            Button(action: {
+                                pillScrollController.scrollBy(160)
+                            }) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 20, height: 22)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.primary.opacity(0.07))
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                } else {
+                    Text(t("ui_chart_range_title"))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 8)
                 }
+
+                timeRangeSelector
+                    .fixedSize()
             }
 
             // Expanded interactive chart
@@ -535,7 +622,8 @@ struct RSSIChartDetailView: View {
                     guard let loc = hoverLocation, !chartStore.samples.isEmpty else { return nil }
                     let clampedX = max(leftPad, min(w - rightPad, loc.x))
                     let targetFrac = Double((clampedX - leftPad) / plotW)
-                    let targetUptime = (chartStore.nowUptime - 60.0) + targetFrac * 60.0
+                    let span = chartStore.timeRange.duration
+                    let targetUptime = (chartStore.nowUptime - span) + targetFrac * span
                     return chartStore.samples.min(by: { abs($0.uptime - targetUptime) < abs($1.uptime - targetUptime) })
                 }()
 
@@ -564,7 +652,8 @@ struct RSSIChartDetailView: View {
                     }
 
                     // X-axis time ticks
-                    ForEach([(0.0, "-60s"), (0.25, "-45s"), (0.5, "-30s"), (0.75, "-15s"), (1.0, t("ui_chart_now"))], id: \.0) { frac, label in
+                    let xTicks: [(Double, String)] = chartStore.timeRange.xAxisTicks + [(1.0, t("ui_chart_now"))]
+                    ForEach(xTicks, id: \.0) { frac, label in
                         let x = leftPad + CGFloat(frac) * plotW
                         Text(label)
                             .font(.system(size: 9.5).monospacedDigit())
@@ -706,7 +795,7 @@ struct RSSIChartDetailView: View {
                             .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
                             .position(x: hx, y: hy)
 
-                        Text(String(format: "%.1fs · %d dBm", age, hs.rssi))
+                        Text("\(RSSIChartTimeRange.formatAge(age)) · \(hs.rssi) dBm")
                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                             .foregroundColor(.primary)
                             .padding(.horizontal, 7)
@@ -763,7 +852,7 @@ struct RSSIChartDetailView: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 500, minHeight: 310)
+        .frame(minWidth: 560, minHeight: 320)
     }
 }
 
