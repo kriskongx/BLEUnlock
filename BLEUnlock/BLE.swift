@@ -928,6 +928,7 @@ class MonitoredDeviceState {
     var connectionTimer: Timer?
     var presence = true
     var lastRSSI: Int?
+    var lastCloseNotifyAt: TimeInterval = 0
 
     init(uuid: UUID) {
         self.uuid = uuid
@@ -1089,6 +1090,9 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var lockOnSignalLoss = true
     var powerWarn = true
     var passiveMode = false
+    var effectiveSampleGap: TimeInterval {
+        passiveMode ? ProximityEvidence.passiveMaximumSampleGap : ProximityEvidence.maximumSampleGap
+    }
     var thresholdRSSI = -70
     /// Optional per-device RSSI calibration offset provider (in dBm, e.g. +10 for AirPods).
     var rssiOffsetProvider: ((UUID) -> Int)?
@@ -1349,34 +1353,70 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func hasStableUnlockEvidence() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
+        let gap = effectiveSampleGap
         let states = monitoredUUIDs.compactMap { monitoredStates[$0] }.filter { role(for: $0.uuid).allowsUnlock }
         guard !states.isEmpty else { return false }
         switch unlockDeviceLogic {
-        case .anyClose: return states.contains { $0.evidence.isStablyClose(now: now) }
-        case .allClose: return states.allSatisfy { $0.evidence.isStablyClose(now: now) }
+        case .anyClose: return states.contains { $0.evidence.isStablyClose(now: now, maxSampleGap: gap) }
+        case .allClose: return states.allSatisfy { $0.evidence.isStablyClose(now: now, maxSampleGap: gap) }
+        }
+    }
+
+    /// Returns true if any monitored device is currently present, stably close,
+    /// or freshly observed at or above the lock threshold (desk/hysteresis zone).
+    /// Prevents false intruder alerts when the owner manually unlocks at their desk
+    /// before RSSI crosses the stricter `unlockRSSI`.
+    func hasNearbyMonitoredDevice(maxSampleAge: TimeInterval = 15.0) -> Bool {
+        if presence || hasStableUnlockEvidence() {
+            return true
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let effectiveLock = lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI
+        return monitoredUUIDs.compactMap { monitoredStates[$0] }.contains { state in
+            state.presence || state.evidence.isNearby(now: now, lockRSSI: effectiveLock, maxSampleAge: maxSampleAge)
         }
     }
 
     func hasFreshWeakEvidence() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
+        let gap = effectiveSampleGap
         return monitoredUUIDs.compactMap { monitoredStates[$0] }
             .filter { role(for: $0.uuid).allowsLock }
             .contains {
-                $0.evidence.isWeak(now: now, delay: 0)
+                $0.evidence.isWeak(now: now, delay: 0, maxSampleGap: gap)
             }
     }
 
-    func automaticLockReason(idleSeconds: TimeInterval, protectWhileActive: Bool) -> ProximityLockReason? {
-        let lockEvidences = monitoredUUIDs
+    struct AutomaticLockTrigger {
+        let reason: ProximityLockReason
+        let device: UUID?
+        let rssi: Int?
+    }
+
+    func automaticLockTrigger(idleSeconds: TimeInterval, protectWhileActive: Bool) -> AutomaticLockTrigger? {
+        let lockStates = monitoredUUIDs
             .filter { role(for: $0).allowsLock }
-            .compactMap { monitoredStates[$0]?.evidence }
-        guard !lockEvidences.isEmpty else { return nil }
-        return AutomaticLockSafety.reason(
-            evidence: lockEvidences,
+            .compactMap { monitoredStates[$0] }
+        guard !lockStates.isEmpty else { return nil }
+        guard let decision = AutomaticLockSafety.decision(
+            evidence: lockStates.map(\.evidence),
             requireAllAway: lockDeviceLogic == .allAway,
             now: ProcessInfo.processInfo.systemUptime, idleSeconds: idleSeconds,
             awayDelay: proximityTimeout, signalTimeout: signalTimeout,
-            lockOnSignalLoss: lockOnSignalLoss, protectWhileActive: protectWhileActive)
+            lockOnSignalLoss: lockOnSignalLoss, protectWhileActive: protectWhileActive,
+            maxSampleGap: effectiveSampleGap) else {
+            return nil
+        }
+        let culprit = lockStates[decision.triggeringIndex]
+        return AutomaticLockTrigger(
+            reason: decision.reason,
+            device: culprit.uuid,
+            rssi: culprit.evidence.filteredRSSI ?? culprit.lastRSSI
+        )
+    }
+
+    func automaticLockReason(idleSeconds: TimeInterval, protectWhileActive: Bool) -> ProximityLockReason? {
+        automaticLockTrigger(idleSeconds: idleSeconds, protectWhileActive: protectWhileActive)?.reason
     }
 
     func resetSignalTimer(for state: MonitoredDeviceState) {
@@ -1443,23 +1483,28 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func updateMonitoredState(_ state: MonitoredDeviceState, rssi: Int) {
         let now = ProcessInfo.processInfo.systemUptime
-        let wasStablyClose = state.evidence.isStablyClose(now: now)
+        let gap = effectiveSampleGap
+        let wasStablyClose = state.evidence.isStablyClose(now: now, maxSampleGap: gap)
         let effectiveRSSI = calibratedRSSI(rssi, for: state.uuid)
         guard state.evidence.observe(rssi: effectiveRSSI, now: now,
                                      unlockRSSI: unlockRSSI == UNLOCK_DISABLED ? lockRSSI : unlockRSSI,
-                                     lockRSSI: lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI),
+                                     lockRSSI: lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI,
+                                     maxSampleGap: gap),
               let estimatedRSSI = state.evidence.filteredRSSI else { return }
         state.lastRSSI = estimatedRSSI
         onCalibratedRSSI?(state.uuid, estimatedRSSI)
         updateAggregateRSSI()
 
-        if state.evidence.isStablyClose(now: now) {
+        if state.evidence.isStablyClose(now: now, maxSampleGap: gap) {
             if !state.presence {
                 bleDebugLog("Device \(state.uuid) is stably close")
                 state.presence = true
-                updateAggregatePresence(reason: "close", device: state.uuid, deviceRSSI: effectiveRSSI)
-            } else if !wasStablyClose {
-                // Fresh close evidence can arrive after display wake or a short dropout.
+                state.lastCloseNotifyAt = now
+                updateAggregatePresence(reason: "close", device: state.uuid, deviceRSSI: estimatedRSSI)
+            } else if !wasStablyClose || (presence && now - state.lastCloseNotifyAt >= 3.0) {
+                // Fresh close evidence can arrive after display wake, a short dropout,
+                // or while the screen is still locked awaiting a follow-up unlock attempt.
+                state.lastCloseNotifyAt = now
                 delegate?.updatePresence(shouldUnlock: presence, shouldLock: shouldLock, reason: "close", device: state.uuid, deviceRSSI: estimatedRSSI)
             }
         }
@@ -1476,7 +1521,8 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 state.proximityTimer = nil
                 // A weak sample followed by silence does not prove continued distance.
                 guard state.evidence.isWeak(now: ProcessInfo.processInfo.systemUptime,
-                                            delay: self.proximityTimeout) else { return }
+                                            delay: self.proximityTimeout,
+                                            maxSampleGap: self.effectiveSampleGap) else { return }
                 bleDebugLog("Device \(state.uuid) is away")
                 let lastRSSI = state.lastRSSI
                 state.presence = false
@@ -1497,11 +1543,12 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     /// Re-evaluates proximity timers immediately after the user changes lock/unlock RSSI or delay.
     func recheckProximityAfterThresholdChange() {
         let now = ProcessInfo.processInfo.systemUptime
+        let gap = effectiveSampleGap
         let effectiveLock = lockRSSI == LOCK_DISABLED ? unlockRSSI : lockRSSI
         let effectiveUnlock = unlockRSSI == UNLOCK_DISABLED ? lockRSSI : unlockRSSI
         for state in monitoredStates.values {
             guard let rssi = state.lastRSSI else { continue }
-            _ = state.evidence.observe(rssi: rssi, now: now, unlockRSSI: effectiveUnlock, lockRSSI: effectiveLock)
+            _ = state.evidence.observe(rssi: rssi, now: now, unlockRSSI: effectiveUnlock, lockRSSI: effectiveLock, maxSampleGap: gap)
             if rssi >= effectiveLock {
                 state.proximityTimer?.invalidate()
                 state.proximityTimer = nil
@@ -1510,7 +1557,8 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                     guard let self = self, let state = state else { return }
                     state.proximityTimer = nil
                     guard state.evidence.isWeak(now: ProcessInfo.processInfo.systemUptime,
-                                                delay: self.proximityTimeout) else { return }
+                                                delay: self.proximityTimeout,
+                                                maxSampleGap: self.effectiveSampleGap) else { return }
                     let lastRSSI = state.lastRSSI
                     state.presence = false
                     self.updateAggregatePresence(reason: "away", device: state.uuid, deviceRSSI: lastRSSI)

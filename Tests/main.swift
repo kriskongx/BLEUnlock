@@ -147,4 +147,63 @@ check(AutomaticLockSafety.reason(evidence: [neverSeen], requireAllAway: true,
                                 lockOnSignalLoss: false) == nil,
       "Opting out of signal-loss locking must also cover startup timeouts")
 
+// Multi-device lock attribution must always blame the actual away/lost device, never a nearby desk device.
+let anyAwayDecision = AutomaticLockSafety.decision(
+    evidence: [close, distant], requireAllAway: false,
+    now: 126, idleSeconds: 20, awayDelay: 10, signalTimeout: 120,
+    lockOnSignalLoss: true, protectWhileActive: true)
+check(anyAwayDecision == AutomaticLockDecision(reason: .away, triggeringIndex: 1),
+      "Any-away attribution must point to the away device, not the nearby desk device")
+
+var veryDistant = ProximityEvidence()
+for t in 115...126 { observe(&veryDistant, -98, Double(t)) }
+let weakestAwayDecision = AutomaticLockSafety.decision(
+    evidence: [close, distant, veryDistant], requireAllAway: false,
+    now: 126, idleSeconds: 20, awayDelay: 10, signalTimeout: 120,
+    lockOnSignalLoss: true, protectWhileActive: true)
+check(weakestAwayDecision == AutomaticLockDecision(reason: .away, triggeringIndex: 2),
+      "When multiple devices are away, attribution must pick the weakest signal")
+
+let anyLostDecision = AutomaticLockSafety.decision(
+    evidence: [close, neverSeen], requireAllAway: false,
+    now: 126, idleSeconds: 126, awayDelay: 10, signalTimeout: 120,
+    lockOnSignalLoss: true, protectWhileActive: true)
+check(anyLostDecision == AutomaticLockDecision(reason: .lost, triggeringIndex: 1),
+      "Any-away signal-loss attribution must point to the lost device, not the nearby desk device")
+
+// Hysteresis-zone desk device must count as nearby (suppresses false intruder alerts).
+var deskHysteresis = ProximityEvidence()
+deskHysteresis.observe(rssi: -45, now: 100, unlockRSSI: -35, lockRSSI: -60)
+deskHysteresis.observe(rssi: -44, now: 101, unlockRSSI: -35, lockRSSI: -60)
+check(!deskHysteresis.isStablyClose(now: 101), "Hysteresis device below unlockRSSI should not auto-unlock")
+check(deskHysteresis.isNearby(now: 105, lockRSSI: -60), "Fresh hysteresis-zone device must still count as nearby")
+check(!deskHysteresis.isNearby(now: 120, lockRSSI: -60), "Stale sample beyond maxSampleAge must not count as nearby")
+var farAway = ProximityEvidence()
+farAway.observe(rssi: -82, now: 100, unlockRSSI: -35, lockRSSI: -60)
+check(!farAway.isNearby(now: 102, lockRSSI: -60), "Device below lockRSSI must not count as nearby")
+
+// Passive-mode sparse advertisements (3.5s-8s gaps) must unlock on 2nd close sample without 14s lag or 5s wipeout.
+var passiveApproach = ProximityEvidence()
+let pGap = ProximityEvidence.passiveMaximumSampleGap
+passiveApproach.observe(rssi: -85, now: 0, unlockRSSI: -50, lockRSSI: -80, maxSampleGap: pGap)
+passiveApproach.observe(rssi: -76, now: 4.0, unlockRSSI: -50, lockRSSI: -80, maxSampleGap: pGap)
+passiveApproach.observe(rssi: -46, now: 10.5, unlockRSSI: -50, lockRSSI: -80, maxSampleGap: pGap)
+check(!passiveApproach.isStablyClose(now: 10.5, maxSampleGap: pGap), "Single close packet in passive mode must still not unlock")
+passiveApproach.observe(rssi: -45, now: 16.5, unlockRSSI: -50, lockRSSI: -80, maxSampleGap: pGap)
+check(passiveApproach.isStablyClose(now: 16.5, maxSampleGap: pGap), "Second close packet 6s later in passive mode must unlock immediately")
+check(passiveApproach.isStablyClose(now: 21.5, maxSampleGap: pGap), "Passive close evidence must survive a 5s fallback wait window")
+check(!passiveApproach.isStablyClose(now: 30.0, maxSampleGap: pGap), "Stale passive evidence past 12s must still expire")
+
+// All-away attribution picks the LAST device that completed the all-away condition.
+var olderLost = ProximityEvidence(startedAt: 0)
+olderLost.observe(rssi: -90, now: 10, unlockRSSI: -50, lockRSSI: -80)
+var lastLost = ProximityEvidence(startedAt: 0)
+lastLost.observe(rssi: -94, now: 40, unlockRSSI: -50, lockRSSI: -80)
+let allLostDecision = AutomaticLockSafety.decision(
+    evidence: [olderLost, lastLost], requireAllAway: true,
+    now: 120, idleSeconds: 120, awayDelay: 5, signalTimeout: 60,
+    lockOnSignalLoss: true, protectWhileActive: true)
+check(allLostDecision == AutomaticLockDecision(reason: .lost, triggeringIndex: 1),
+      "All-away signal-loss attribution should point to the last device that dropped out")
+
 print("Passed \(checks) proximity and activity-safety checks")

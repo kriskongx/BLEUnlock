@@ -178,7 +178,8 @@ extension AppDelegate {
         customDefaultBody: String? = nil
     ) -> EventNotificationPayload {
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let devName = device.map { effectiveDisplayTitle(for: $0) } ?? ""
+        let isLockEvent = (eventArg == "away" || eventArg == "lost")
+        let devName = formattedEventDeviceDisplayName(isLockEvent: isLockEvent, device: device) ?? ""
         let devID = device.map { monitoredDeviceIdentifier(uuid: $0) } ?? ""
         let effectiveRSSI = deviceRSSI ?? lastRSSI
 
