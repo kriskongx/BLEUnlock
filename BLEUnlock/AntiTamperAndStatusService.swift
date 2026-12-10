@@ -328,6 +328,23 @@ extension AppDelegate {
         addAppLockGuardRule(bundleIdentifier: bid, appName: name, matchMode: .frontmost)
     }
 
+    func pickApplicationForAssertionWhitelist() {
+        let panel = NSOpenPanel()
+        panel.title = t("ui_app_guard_choose_panel")
+        panel.allowedFileTypes = ["app"]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let bundle = Bundle(url: url)
+        let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        addIgnoredAssertionProcess(name)
+    }
+
     // MARK: - Anti-Tamper: Intruder Snapshot & Away Power-Unplug Alert
 
     func isIntruderSnapshotEnabled() -> Bool {
@@ -713,7 +730,11 @@ extension AppDelegate {
             appLockGuardCount: appLockGuardRules().filter(\.enabled).count,
             intruderSnapshotEnabled: isIntruderSnapshotEnabled(),
             intruderSnapshotCount: intruderSnapshotCount(),
-            powerUnplugAlertEnabled: isPowerUnplugAlertEnabled()
+            powerUnplugAlertEnabled: isPowerUnplugAlertEnabled(),
+            unlockMode: currentProximityUnlockMode().rawValue,
+            accessibilityTrusted: checkAccessibility(showPrompt: false),
+            bluetoothAuthorized: ble.isBluetoothAuthorized,
+            keychainSilentAccessOK: !isKeychainSilentAuthorizationNeeded()
         )
     }
 
@@ -763,7 +784,11 @@ extension AppDelegate {
             appLockGuardCount: snapshot.appLockGuardCount,
             intruderSnapshotEnabled: snapshot.intruderSnapshotEnabled,
             intruderSnapshotCount: snapshot.intruderSnapshotCount,
-            powerUnplugAlertEnabled: snapshot.powerUnplugAlertEnabled
+            powerUnplugAlertEnabled: snapshot.powerUnplugAlertEnabled,
+            unlockMode: snapshot.unlockMode,
+            accessibilityTrusted: snapshot.accessibilityTrusted,
+            bluetoothAuthorized: snapshot.bluetoothAuthorized,
+            keychainSilentAccessOK: snapshot.keychainSilentAccessOK
         )
         if !force && comparable == lastExportedExternalStatus && (now - lastExternalStatusExportUptime) < 15.0 {
             return

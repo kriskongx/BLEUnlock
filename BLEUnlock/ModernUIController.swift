@@ -367,6 +367,10 @@ private struct DiagnosticLogView: View {
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                 Spacer()
+                Button(t("ui_log_open_file")) {
+                    AppLogger.shared.revealLogFileInFinder()
+                }
+                .controlSize(.small)
                 Button(logStore.copiedFeedback ? t("ui_log_copied") : t("ui_log_copy")) {
                     logStore.copyDiagnosticAndLogs()
                 }
@@ -850,7 +854,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         controller.view.layoutSubtreeIfNeeded()
         let fit = controller.view.fittingSize
         if fit.width > 0 && fit.height > 0 {
-            window.setContentSize(NSSize(width: 376, height: fit.height))
+            window.setContentSize(NSSize(width: 430, height: fit.height))
         }
         centerWindowOnActiveScreen(window)
         self.assertionWhitelistWindow = window
@@ -1155,12 +1159,12 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
         let controller = NSHostingController(rootView: RSSIChartDetailView(chartStore: chartStore))
         let window = NSWindow(contentViewController: controller)
-        window.title = t("ui_sparkline_title")
+        window.title = t("ui_chart_window_title")
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.collectionBehavior.insert(.moveToActiveSpace)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.setContentSize(NSSize(width: 540, height: 340))
+        window.setContentSize(NSSize(width: 600, height: 350))
         centerWindowOnActiveScreen(window)
         self.rssiChartWindow = window
         NSApp.activate(ignoringOtherApps: true)

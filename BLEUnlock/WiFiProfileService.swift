@@ -146,8 +146,27 @@ extension AppDelegate {
 
     func setIntrudedOnlyWhenAwayEnabled(_ enabled: Bool) {
         prefs.set(enabled, forKey: intrudedOnlyWhenAwayKey)
+        syncActiveWiFiProfileIfNeeded { $0.intrudedOnlyWhenAway = enabled }
         scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
+    }
+
+    /// Keeps the currently active Wi-Fi profile in sync when the user adjusts
+    /// RSSI thresholds or lock delay from the main settings UI, so restarting
+    /// the app or reconnecting Wi-Fi will not silently revert their changes.
+    func syncActiveWiFiProfileIfNeeded(_ mutate: (inout WiFiProfile) -> Void) {
+        guard !suppressAutoBackupScheduling, let activeID = activeWiFiProfileID else { return }
+        var profiles = wifiProfiles()
+        guard let idx = profiles.firstIndex(where: { $0.id == activeID }) else { return }
+        var updated = profiles[idx]
+        mutate(&updated)
+        guard updated != profiles[idx] else { return }
+        profiles[idx] = updated
+        activeWiFiProfileSnapshot = updated
+        wifiProfilesCache = profiles
+        if let data = try? JSONEncoder().encode(profiles) {
+            prefs.set(data, forKey: wifiProfilesKey)
+        }
     }
 
     func wifiProfiles() -> [WiFiProfile] {

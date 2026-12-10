@@ -11,8 +11,8 @@ func t(_ key: String) -> String {
     return NSLocalizedString(key, comment: "")
 }
 
-private let currentAppBundleIdentifier = "com.github.Skyearn.BLEUnlock"
-private let legacyMainBundleIdentifiers = ["jp.sone.BLEUnlock"]
+let currentAppBundleIdentifier = "com.github.Skyearn.BLEUnlock"
+let legacyMainBundleIdentifiers = ["jp.sone.BLEUnlock"]
 private let lockNotificationID = "com.github.Skyearn.BLEUnlock.lock"
 private let updateNotificationID = "com.github.Skyearn.BLEUnlock.update"
 private let notificationKindKey = "kind"
@@ -233,8 +233,85 @@ final class AppLogger {
     private let lock = NSLock()
     private var entries: [AppLogEntry] = []
     private let maxEntries = 400
+    private let maxLogFileBytes: UInt64 = 1_048_576 // 1 MB rolling cap
+    private let ioQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.logger-io", qos: .utility)
     private var lastDedupMessage: String? = nil
     private var lastDedupUptime: TimeInterval = 0
+
+    private static let fileDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return df
+    }()
+
+    private init() {
+        loadPersistedTail()
+    }
+
+    func logFileURL() -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("BLEUnlock", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("runtime.log")
+    }
+
+    private func loadPersistedTail() {
+        guard let url = logFileURL(),
+              let text = try? String(contentsOf: url, encoding: .utf8),
+              !text.isEmpty else {
+            return
+        }
+        let rawLines = text.split(whereSeparator: \.isNewline).suffix(maxEntries)
+        var restored: [AppLogEntry] = []
+        restored.reserveCapacity(rawLines.count)
+        for raw in rawLines {
+            let line = String(raw)
+            // Expected format: "yyyy-MM-dd HH:mm:ss.SSS [category] message"
+            if line.count > 26,
+               let openIdx = line.firstIndex(of: "["),
+               let closeIdx = line[openIdx...].firstIndex(of: "]"),
+               closeIdx > openIdx {
+                let dateStr = String(line[..<openIdx]).trimmingCharacters(in: .whitespaces)
+                let catStr = String(line[line.index(after: openIdx)..<closeIdx])
+                let msgStart = line.index(after: closeIdx)
+                let msg = msgStart < line.endIndex ? String(line[msgStart...]).trimmingCharacters(in: .whitespaces) : ""
+                let date = Self.fileDateFormatter.date(from: dateStr) ?? Date()
+                let category = AppLogCategory(rawValue: catStr) ?? .system
+                restored.append(AppLogEntry(date: date, category: category, message: msg))
+            }
+        }
+        if !restored.isEmpty {
+            lock.lock()
+            entries = restored
+            lock.unlock()
+        }
+    }
+
+    private func appendLineToDisk(_ entry: AppLogEntry) {
+        let formatted = "\(Self.fileDateFormatter.string(from: entry.date)) [\(entry.category.rawValue)] \(entry.message.replacingOccurrences(of: "\n", with: " "))\n"
+        ioQueue.async { [weak self] in
+            guard let self = self, let url = self.logFileURL(),
+                  let data = formatted.data(using: .utf8) else { return }
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? UInt64,
+               size >= self.maxLogFileBytes {
+                let archiveURL = url.deletingLastPathComponent().appendingPathComponent("runtime.log.1")
+                try? fm.removeItem(at: archiveURL)
+                try? fm.moveItem(at: url, to: archiveURL)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                try? data.write(to: url, options: .atomic)
+            } else if let handle = try? FileHandle(forWritingTo: url) {
+                defer { handle.closeFile() }
+                handle.seekToEndOfFile()
+                handle.write(data)
+            }
+        }
+    }
 
     func log(_ category: AppLogCategory, _ message: String, dedupWindow: TimeInterval = 0) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -252,6 +329,8 @@ final class AppLogger {
         }
         lock.unlock()
 
+        appendLineToDisk(entry)
+
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didAppendNotification, object: nil)
         }
@@ -268,9 +347,21 @@ final class AppLogger {
         entries.removeAll()
         lastDedupMessage = nil
         lock.unlock()
+        ioQueue.async { [weak self] in
+            guard let self = self, let url = self.logFileURL() else { return }
+            try? Data().write(to: url, options: .atomic)
+        }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didAppendNotification, object: nil)
         }
+    }
+
+    func revealLogFileInFinder() {
+        guard let url = logFileURL() else { return }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? Data().write(to: url, options: .atomic)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }
 
@@ -487,6 +578,7 @@ struct DeviceMenuItemView {
     var deviceMaxTitleWidth: [UUID: CGFloat] = [:]
     var automationPermissionPromptedApps: Set<ManagedMediaApp> = []
     let mediaControlQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.media-control", qos: .userInitiated)
+    let keystrokeQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.keystrokes", qos: .userInteractive)
     var systemWakeTimer: Timer?
     var wakeUnlockTimer: Timer?
     var postUnlockRetryTimer: Timer?
@@ -510,6 +602,10 @@ struct DeviceMenuItemView {
     var lastWatchUnlockTriggerAt = 0.0
     var watchUnlockSessionStartedAt = 0.0
     var watchFallbackTriggeredForSession = false
+    var pendingPasswordUnlockAt = 0.0
+    var pendingPasswordUnlockUsedFallback = false
+    var lastTriggeredUnlockDevice: UUID?
+    var lastTriggeredUnlockDeviceRSSI: Int?
     // Enhanced features state
     var autoLockPaused = false
     var autoLockPauseUntil: Date? = nil
@@ -530,7 +626,7 @@ struct DeviceMenuItemView {
     var scriptManuallyStoppedIDs: Set<UUID> = []
     var scriptLastTriggerUptime: [UUID: TimeInterval] = [:]
     let historyIOQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.history-io", qos: .utility)
-    let rssiHistory = RSSIHistoryStore(windowSeconds: 60.0, maxSamplesPerDevice: 120)
+    let rssiHistory = RSSIHistoryStore(windowSeconds: RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: 3600)
     var notificationLastStatuses: [UUID: (ok: Bool, message: String)] = [:]
     var deviceAliasesCache: [String: String]? = nil
     var deviceCachedNamesCache: [String: String]? = nil
@@ -565,6 +661,8 @@ struct DeviceMenuItemView {
     static let iso8601Formatter = ISO8601DateFormatter()
     var webDAVAutoBackupWorkItem: DispatchWorkItem? = nil
     var suppressAutoBackupScheduling = false
+    var webDAVPasswordCache: String? = nil
+    var backupCryptoPassphraseCache: String? = nil
     var quickActionsCache: [QuickActionConfig]? = nil
     var wifiLocationManager: CLLocationManager? = nil
     var appLockGuardRulesCache: [AppLockGuardRule]? = nil
@@ -878,8 +976,23 @@ struct DeviceMenuItemView {
         }
     }
 
+    func formattedEventDeviceDisplayName(isLockEvent: Bool, device: UUID?) -> String? {
+        let single = device.map { effectiveDisplayTitle(for: $0) }
+        if isLockEvent && ble.lockDeviceLogic == .allAway {
+            let lockCount = ble.monitoredUUIDs.filter { ble.role(for: $0).allowsLock }.count
+            if lockCount > 1 {
+                if let single, !single.isEmpty {
+                    return String(format: t("ui_all_devices_lock_label"), lockCount, single)
+                }
+                return String(format: t("ui_all_devices_lock_label_short"), lockCount)
+            }
+        }
+        return single
+    }
+
     func recordActivity(_ kind: ActivityEventKind, device: UUID? = nil, rssi: Int? = nil, detail: String? = nil) {
-        let deviceName = device.map { effectiveDisplayTitle(for: $0) }
+        let isLockEvent = (kind == .lockedAway || kind == .lockedSignalLost)
+        let deviceName = formattedEventDeviceDisplayName(isLockEvent: isLockEvent, device: device)
         let event = ActivityEvent(date: Date(), kind: kind, deviceName: deviceName, rssi: rssi, detail: detail)
         activityHistory.insert(event, at: 0)
         if activityHistory.count > maxActivityHistoryCount {
@@ -1063,6 +1176,7 @@ struct DeviceMenuItemView {
             prefs.set(list, forKey: ignoredAssertionProcessesKey)
             AppLogger.shared.log(.lock, "已将防休眠进程加入白名单：\(trimmed)")
             ble.recheckProximityAfterThresholdChange()
+            scheduleWebDAVAutoBackupIfNeeded()
             notifyModernUI()
         }
     }
@@ -1118,6 +1232,36 @@ struct DeviceMenuItemView {
             }
         }
         return nil
+    }
+
+    func activeDisplaySleepAssertionProcesses() -> [String] {
+        var assertionsByProcess: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&assertionsByProcess) == kIOReturnSuccess,
+              let dict = assertionsByProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else {
+            return []
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        var seen = Set<String>()
+        var names: [String] = []
+        for (pidNum, assertions) in dict {
+            let pid = pidNum.int32Value
+            if pid == ownPID { continue }
+            for assertion in assertions {
+                guard let type = assertion[kIOPMAssertionTypeKey as String] as? String else { continue }
+                if type == (kIOPMAssertionTypePreventUserIdleDisplaySleep as String) ||
+                   type == (kIOPMAssertionTypeNoDisplaySleep as String) {
+                    let appName = NSRunningApplication(processIdentifier: pid)?.localizedName
+                        ?? (assertion[kIOPMAssertionNameKey as String] as? String)
+                        ?? "PID \(pid)"
+                    let key = appName.lowercased()
+                    if !seen.contains(key) {
+                        seen.insert(key)
+                        names.append(appName)
+                    }
+                }
+            }
+        }
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     func isPresentationOrVideoAssertionActive() -> Bool {
@@ -1312,7 +1456,7 @@ struct DeviceMenuItemView {
                 sampleAge: age,
                 isWeakEnough: weakEnough,
                 statusText: statusText,
-                samples: rssiHistory.samples(for: uuid, now: now)
+                samples: rssiHistory.samples(for: uuid, now: now, windowSeconds: 60.0)
             ))
         }
         deviceRows.sort { a, b in
@@ -3107,8 +3251,12 @@ struct DeviceMenuItemView {
     }
 
     func updatePresence(shouldUnlock: Bool, shouldLock: Bool, reason: String, device: UUID?, deviceRSSI: Int?) {
-        let devLabel = device.map { effectiveDisplayTitle(for: $0) } ?? "aggregate"
-        AppLogger.shared.log(.bluetooth, "接近状态变化：shouldUnlock=\(shouldUnlock), shouldLock=\(shouldLock), reason=\(reason), device=\(devLabel), rssi=\(deviceRSSI.map { "\($0) dBm" } ?? "nil")", dedupWindow: 2)
+        let screenAlreadyLocked = isScreenLocked()
+        let isIdleUnlockedCloseHeartbeat = (reason == "close" && shouldUnlock && !shouldLock && !screenAlreadyLocked && !displaySleep && !inScreensaver)
+        if !isIdleUnlockedCloseHeartbeat {
+            let devLabel = device.map { effectiveDisplayTitle(for: $0) } ?? "aggregate"
+            AppLogger.shared.log(.bluetooth, "接近状态变化：shouldUnlock=\(shouldUnlock), shouldLock=\(shouldLock), reason=\(reason), device=\(devLabel), rssi=\(deviceRSSI.map { "\($0) dBm" } ?? "nil")", dedupWindow: 2)
+        }
         if manualLock && shouldLock {
             manualLock = false
             manualLockGraceUntil = 0
@@ -3117,13 +3265,18 @@ struct DeviceMenuItemView {
             }
         }
 
-        // Lock takes precedence when both rules fire together. This is required
-        // for "anyAway" with multiple monitored devices.
-        if shouldLock {
+        // Lock takes precedence while unlocked (required for "anyAway" with
+        // multiple monitored devices). When the screen is ALREADY locked and
+        // unlock criteria are met, allow wake/unlock to proceed instead of
+        // letting a no-op lock check cancel unlock timers.
+        if shouldLock && !(screenAlreadyLocked && shouldUnlock) {
             pendingUnlockDevice = nil
             pendingUnlockDeviceRSSI = nil
-            pendingLockDevice = device
-            pendingLockDeviceRSSI = deviceRSSI
+            // Never attribute a lock event to a device that just reported "close".
+            if reason != "close" {
+                pendingLockDevice = device
+                pendingLockDeviceRSSI = deviceRSSI
+            }
             cancelUnlockTimers()
             startAutomaticLockChecks()
             manualLock = false
@@ -3132,7 +3285,11 @@ struct DeviceMenuItemView {
             pendingLockDevice = nil
             pendingLockDeviceRSSI = nil
             cancelAutomaticLockChecks()
-            guard ble.hasStableUnlockEvidence() else { return }
+            guard screenAlreadyLocked || displaySleep || inScreensaver else { return }
+            guard ble.hasStableUnlockEvidence() else {
+                AppLogger.shared.log(.lock, "跳过自动解锁：近处采样尚未稳定（或被动广播间隔超时）", dedupWindow: 10)
+                return
+            }
             if ble.unlockRSSI != ble.UNLOCK_DISABLED {
                 if let identifier = userNotificationID {
                     removeDeliveredNotification(identifier: identifier)
@@ -3250,11 +3407,14 @@ struct DeviceMenuItemView {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState,
                                                          eventType: CGEventType(rawValue: UInt32.max)!)
         let protectWhileActive = prefs.bool(forKey: "preventLockWhileActive")
-        if let reason = ble.automaticLockReason(idleSeconds: idle, protectWhileActive: protectWhileActive) {
-            let device = pendingLockDevice
-            let deviceRSSI = pendingLockDeviceRSSI
+        if let trigger = ble.automaticLockTrigger(idleSeconds: idle, protectWhileActive: protectWhileActive) {
+            let reason = trigger.reason
+            let device = trigger.device ?? pendingLockDevice
+            let deviceRSSI = trigger.rssi ?? pendingLockDeviceRSSI
             let countdownSecs = preLockCountdownSeconds()
-            AppLogger.shared.log(.lock, "满足自动锁屏条件（原因=\(reason.rawValue), 空闲=\(Int(idle))s, 倒计时=\(isPreLockCountdownEnabled() ? "\(countdownSecs)s" : "关")）")
+            let devName = device.map { effectiveDisplayTitle(for: $0) } ?? "unknown"
+            let rssiText = deviceRSSI.map { "\($0) dBm" } ?? "nil"
+            AppLogger.shared.log(.lock, "满足自动锁屏条件（原因=\(reason.rawValue), 设备=\(devName), 信号=\(rssiText), 空闲=\(Int(idle))s, 倒计时=\(isPreLockCountdownEnabled() ? "\(countdownSecs)s" : "关")）")
             if isPreLockCountdownEnabled(), #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
                 preLockCountdownActive = true
                 ui.showPreLockCountdown(
@@ -3326,538 +3486,6 @@ struct DeviceMenuItemView {
             pendingLockDeviceRSSI = nil
             cancelAutomaticLockChecks()
         }
-    }
-
-    func fakeKeyStrokes(_ string: String) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        // Send 20 characters per keyboard event. That seems to be the limit.
-        let PER = 20
-        let uniCharCount = string.utf16.count
-        var strIndex = string.utf16.startIndex
-        for offset in stride(from: 0, to: uniCharCount, by: PER) {
-            let pressEvent = CGEvent(keyboardEventSource: src, virtualKey: 49, keyDown: true)
-            let len = offset + PER < uniCharCount ? PER : uniCharCount - offset
-            let buffer = UnsafeMutablePointer<UniChar>.allocate(capacity: len)
-            for i in 0..<len {
-                buffer[i] = string.utf16[strIndex]
-                strIndex = string.utf16.index(after: strIndex)
-            }
-            pressEvent?.keyboardSetUnicodeString(stringLength: len, unicodeString: buffer)
-            pressEvent?.post(tap: .cghidEventTap)
-            CGEvent(keyboardEventSource: src, virtualKey: 49, keyDown: false)?.post(tap: .cghidEventTap)
-            buffer.deallocate()
-        }
-        
-        // Return key
-        CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true)?.post(tap: .cghidEventTap)
-        CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false)?.post(tap: .cghidEventTap)
-    }
-
-    func sendEscapeKey() {
-        let src = CGEventSource(stateID: .hidSystemState)
-        CGEvent(keyboardEventSource: src, virtualKey: 0x35, keyDown: true)?.post(tap: .cghidEventTap)
-        CGEvent(keyboardEventSource: src, virtualKey: 0x35, keyDown: false)?.post(tap: .cghidEventTap)
-    }
-
-    /// Harmless input event used to nudge the lock screen so that Apple Watch
-    /// offers to unlock it. Synthetic mouse moves (both a one-pixel nudge and
-    /// a larger shake) did not trigger Apple Watch unlock in testing, while a
-    /// key event does, so this sends Escape.
-    func sendWakeInputEvent() {
-        sendEscapeKey()
-    }
-
-    func isScreenLocked() -> Bool {
-        if let dict = CGSessionCopyCurrentDictionary() as? [String : Any] {
-            if let locked = dict["CGSSessionScreenIsLocked"] as? Int {
-                return locked == 1
-            }
-        }
-        return false
-    }
-
-    func recentlyWoke() -> Bool {
-        Date().timeIntervalSince1970 - lastWakeAt < 5
-    }
-
-    func conservativeWakeUnlockNeeded() -> Bool {
-        guard recentlyWoke() else { return false }
-        let now = Date().timeIntervalSince1970
-        let sleepReference = max(lastSystemSleepStartedAt, lastScreensaverStartedAt)
-        guard sleepReference > 0 else { return false }
-        return now - sleepReference >= conservativeWakeSleepThreshold
-    }
-    
-    func currentProximityUnlockMode() -> ProximityUnlockMode {
-        ProximityUnlockMode.from(
-            wakeWithoutUnlocking: prefs.bool(forKey: "wakeWithoutUnlocking"),
-            triggerWatchUnlock: prefs.bool(forKey: "triggerWatchUnlock"),
-            adaptiveWatchFallback: prefs.bool(forKey: adaptiveUnlockFallbackKey)
-        )
-    }
-
-    func adaptiveWatchFallbackSeconds() -> Int {
-        AdaptiveUnlockPolicy.clampedFallbackDelay(prefs.integer(forKey: adaptiveWatchFallbackSecondsKey))
-    }
-
-    func tryUnlockScreen(retryCount: Int = 0, device: UUID? = nil, deviceRSSI: Int? = nil) {
-        if ProcessInfo.processInfo.systemUptime < manualLockGraceUntil {
-            AppLogger.shared.log(.lock, "手动锁屏缓冲期内，跳过自动解锁", dedupWindow: 5)
-            return
-        }
-        guard !manualLock else { return }
-        guard ble.presence else { return }
-        guard ble.hasStableUnlockEvidence() else { return }
-        guard ble.unlockRSSI != ble.UNLOCK_DISABLED else { return }
-        guard !systemSleep else { return }
-        guard !displaySleep else { return }
-        let unlockMode = currentProximityUnlockMode()
-        guard unlockMode != .wakeOnly else { return }
-        let triggerWatchUnlock = unlockMode.usesWatchUnlock
-        // Repeated close observations must not postpone queued input indefinitely.
-        guard wakeUnlockTimer == nil, postUnlockRetryTimer == nil else { return }
-        guard checkAccessibility(showPrompt: false) else {
-            startPermissionRecovery(promptAccessibility: false)
-            return
-        }
-        let recentlyWoke = recentlyWoke()
-        let conservativeWakeUnlock = conservativeWakeUnlockNeeded()
-
-        if inScreensaver && !recentlyWoke && retryCount == 0 {
-            // Only dismiss a live screensaver outside the fragile wake window.
-            if triggerWatchUnlock {
-                // Counted and throttled like every other Watch-unlock input.
-                triggerWatchUnlockInput(retryCount: retryCount, device: device, deviceRSSI: deviceRSSI)
-                return
-            }
-            sendEscapeKey()
-            scheduleWakeUnlock(after: screensaverEscapeRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-            return
-        } else if inScreensaver && recentlyWoke {
-            bleDebugLog("Skipping Escape key during wake recovery")
-        }
-
-        guard isScreenLocked() else {
-            if (recentlyWoke || inScreensaver) && retryCount < wakeUnlockMaxRetries {
-                scheduleWakeUnlock(after: wakeUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-            }
-            return
-        }
-
-        if triggerWatchUnlock {
-            triggerWatchUnlockInput(retryCount: retryCount, device: device, deviceRSSI: deviceRSSI)
-            return
-        }
-
-        let unlockDelay = conservativeWakeUnlock ? conservativeWakeUnlockDelay : (recentlyWoke ? 0.75 : 0.5)
-        wakeUnlockTimer?.invalidate()
-        wakeUnlockTimer = Timer.scheduledTimer(withTimeInterval: unlockDelay, repeats: false, block: { [weak self] _ in
-            guard let self = self else { return }
-            self.wakeUnlockTimer = nil
-            guard !self.manualLock, !self.systemSleep, !self.displaySleep,
-                  self.ble.presence, self.ble.hasStableUnlockEvidence(),
-                  self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED,
-                  self.currentProximityUnlockMode() == .password,
-                  self.checkAccessibility(showPrompt: false) else { return }
-            guard self.isScreenLocked() else {
-                if (recentlyWoke || self.inScreensaver) && retryCount < self.wakeUnlockMaxRetries {
-                    self.scheduleWakeUnlock(after: self.wakeUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-                }
-                return
-            }
-            self.performPasswordUnlock(
-                retryCount: retryCount,
-                device: device,
-                deviceRSSI: deviceRSSI,
-                recentlyWoke: recentlyWoke,
-                conservativeWakeUnlock: conservativeWakeUnlock,
-                isAdaptiveFallback: false
-            )
-        })
-    }
-
-    func performPasswordUnlock(
-        retryCount: Int,
-        device: UUID?,
-        deviceRSSI: Int?,
-        recentlyWoke: Bool,
-        conservativeWakeUnlock: Bool,
-        isAdaptiveFallback: Bool
-    ) {
-        guard let password = fetchPassword(warn: !isAdaptiveFallback) else { return }
-        if isAdaptiveFallback {
-            // Clear Watch trigger timestamp before typing password so onUnlock()
-            // will not duplicate the unlocked activity/script/media actions.
-            lastWatchUnlockTriggerAt = 0
-        }
-        unlockedAt = Date().timeIntervalSince1970
-        fakeKeyStrokes(password)
-        playNowPlaying()
-        runScript("unlocked", device: device, deviceRSSI: deviceRSSI)
-        recordActivity(.unlocked, device: device, rssi: deviceRSSI)
-
-        if isAdaptiveFallback {
-            guard retryCount < 2 else { return }
-            postUnlockRetryTimer?.invalidate()
-            postUnlockRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false, block: { [weak self] _ in
-                guard let self = self else { return }
-                self.postUnlockRetryTimer = nil
-                guard !self.manualLock, !self.systemSleep, !self.displaySleep,
-                      self.ble.presence, self.ble.hasStableUnlockEvidence(),
-                      self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED,
-                      self.currentProximityUnlockMode() == .adaptive,
-                      self.checkAccessibility(showPrompt: false),
-                      self.isScreenLocked() else { return }
-                self.performPasswordUnlock(
-                    retryCount: retryCount + 1,
-                    device: device,
-                    deviceRSSI: deviceRSSI,
-                    recentlyWoke: recentlyWoke,
-                    conservativeWakeUnlock: conservativeWakeUnlock,
-                    isAdaptiveFallback: true
-                )
-            })
-            return
-        }
-
-        // On wake, the first attempt can land before the login UI is fully ready.
-        if (recentlyWoke || inScreensaver) && retryCount < wakeUnlockMaxRetries {
-            postUnlockRetryTimer?.invalidate()
-            let retryDelay = conservativeWakeUnlock ? 2.0 : 1.5
-            postUnlockRetryTimer = Timer.scheduledTimer(withTimeInterval: retryDelay, repeats: false, block: { [weak self] _ in
-                guard let self = self else { return }
-                self.postUnlockRetryTimer = nil
-                guard self.isScreenLocked() else { return }
-                self.scheduleWakeUnlock(after: self.wakeUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-            })
-        }
-    }
-
-    /// "Apple Watch" or "Adaptive (Watch → Password)": send harmless input
-    /// events so the lock screen notices user activity and Apple Watch can
-    /// unlock the Mac. In Adaptive mode, if the screen remains locked after
-    /// the Watch grace window expires, automatically fall back to typing the
-    /// saved Keychain password.
-    func triggerWatchUnlockInput(retryCount: Int, device: UUID?, deviceRSSI: Int?) {
-        let now = Date().timeIntervalSince1970
-        let unlockMode = currentProximityUnlockMode()
-        let sessionWindow = unlockMode == .adaptive
-            ? max(watchUnlockSessionWindow, TimeInterval(adaptiveWatchFallbackSeconds()) + 6.0)
-            : watchUnlockSessionWindow
-        if now - lastWatchUnlockTriggerAt >= sessionWindow {
-            watchUnlockAttempts = 0
-            watchUnlockSessionStartedAt = 0
-            watchFallbackTriggeredForSession = false
-            watchFallbackTimer?.invalidate()
-            watchFallbackTimer = nil
-        }
-        guard !watchFallbackTriggeredForSession else { return }
-        if watchUnlockAttempts >= watchUnlockMaxAttempts {
-            if unlockMode == .adaptive && watchFallbackTimer == nil {
-                scheduleWatchFallbackCheck(device: device, deviceRSSI: deviceRSSI)
-            }
-            return
-        }
-
-        if inScreensaver && recentlyWoke() {
-            bleDebugLog("Skipping Escape key during wake recovery")
-            if retryCount < wakeUnlockMaxRetries {
-                scheduleWakeUnlock(after: watchUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-            }
-            return
-        }
-
-        // Several paths (presence, display wake, retries) can land here; keep
-        // at most one input event per retry interval.
-        let sinceLast = now - lastWatchUnlockTriggerAt
-        if sinceLast < watchUnlockRetryDelay {
-            scheduleWakeUnlock(after: watchUnlockRetryDelay - sinceLast, retryCount: retryCount, device: device, deviceRSSI: deviceRSSI)
-            return
-        }
-
-        bleDebugLog("Sending input event to trigger Apple Watch unlock")
-        if watchUnlockAttempts == 0 || watchUnlockSessionStartedAt == 0 {
-            watchUnlockSessionStartedAt = now
-        }
-        watchUnlockAttempts += 1
-        lastWatchUnlockTriggerAt = now
-        sendWakeInputEvent()
-        if unlockMode == .adaptive {
-            scheduleWatchFallbackCheck(device: device, deviceRSSI: deviceRSSI)
-        }
-        if watchUnlockAttempts < watchUnlockMaxAttempts {
-            // tryUnlockScreen re-checks isScreenLocked() and stops once unlocked.
-            scheduleWakeUnlock(after: watchUnlockRetryDelay, retryCount: retryCount + 1, device: device, deviceRSSI: deviceRSSI)
-        }
-    }
-
-    func scheduleWatchFallbackCheck(device: UUID?, deviceRSSI: Int?) {
-        guard currentProximityUnlockMode() == .adaptive, !watchFallbackTriggeredForSession else { return }
-        let now = Date().timeIntervalSince1970
-        let elapsed = watchUnlockSessionStartedAt > 0 ? max(0, now - watchUnlockSessionStartedAt) : 0
-        let decision = AdaptiveUnlockPolicy.evaluateFallback(
-            mode: .adaptive,
-            screenLocked: isScreenLocked(),
-            elapsedSinceFirstWatchTrigger: elapsed,
-            fallbackDelaySeconds: adaptiveWatchFallbackSeconds(),
-            hasStoredPassword: hasStoredPassword(),
-            alreadyFellBack: watchFallbackTriggeredForSession
-        )
-        switch decision {
-        case .waitForWatch(let remaining):
-            guard watchFallbackTimer == nil else { return }
-            watchFallbackTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false, block: { [weak self] _ in
-                guard let self = self else { return }
-                self.watchFallbackTimer = nil
-                self.evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
-            })
-        case .fallbackToPassword, .skipNoPassword:
-            evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
-        case .stop:
-            break
-        }
-    }
-
-    func evaluateWatchFallbackNow(device: UUID?, deviceRSSI: Int?) {
-        guard !manualLock, !systemSleep, !displaySleep,
-              ble.presence, ble.hasStableUnlockEvidence(),
-              ble.unlockRSSI != ble.UNLOCK_DISABLED,
-              checkAccessibility(showPrompt: false) else { return }
-        let now = Date().timeIntervalSince1970
-        let elapsed = watchUnlockSessionStartedAt > 0 ? max(0, now - watchUnlockSessionStartedAt) : 0
-        let delaySec = adaptiveWatchFallbackSeconds()
-        let decision = AdaptiveUnlockPolicy.evaluateFallback(
-            mode: currentProximityUnlockMode(),
-            screenLocked: isScreenLocked(),
-            elapsedSinceFirstWatchTrigger: elapsed,
-            fallbackDelaySeconds: delaySec,
-            hasStoredPassword: hasStoredPassword(),
-            alreadyFellBack: watchFallbackTriggeredForSession
-        )
-        switch decision {
-        case .stop:
-            return
-        case .waitForWatch(let remaining):
-            watchFallbackTimer?.invalidate()
-            watchFallbackTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false, block: { [weak self] _ in
-                guard let self = self else { return }
-                self.watchFallbackTimer = nil
-                self.evaluateWatchFallbackNow(device: device, deviceRSSI: deviceRSSI)
-            })
-        case .skipNoPassword:
-            watchFallbackTriggeredForSession = true
-            AppLogger.shared.log(.lock, "Apple Watch 未在 \(delaySec) 秒内解锁，但尚未保存解锁密码，已跳过密码回退", dedupWindow: 10)
-        case .fallbackToPassword:
-            watchFallbackTriggeredForSession = true
-            wakeUnlockTimer?.invalidate()
-            wakeUnlockTimer = nil
-            AppLogger.shared.log(.lock, "Apple Watch 未在 \(delaySec) 秒内解锁，已自动回退为密码解锁")
-            performPasswordUnlock(
-                retryCount: 0,
-                device: device,
-                deviceRSSI: deviceRSSI,
-                recentlyWoke: recentlyWoke(),
-                conservativeWakeUnlock: conservativeWakeUnlockNeeded(),
-                isAdaptiveFallback: true
-            )
-        }
-    }
-
-    func resetWatchUnlockAttempts() {
-        watchUnlockAttempts = 0
-        lastWatchUnlockTriggerAt = 0
-        watchUnlockSessionStartedAt = 0
-        watchFallbackTriggeredForSession = false
-    }
-
-    func cancelUnlockTimers() {
-        wakeUnlockTimer?.invalidate()
-        wakeUnlockTimer = nil
-        postUnlockRetryTimer?.invalidate()
-        postUnlockRetryTimer = nil
-        watchFallbackTimer?.invalidate()
-        watchFallbackTimer = nil
-    }
-
-    func cancelAllWakeTimers() {
-        systemWakeTimer?.invalidate()
-        systemWakeTimer = nil
-        cancelUnlockTimers()
-    }
-
-    /// Complete the work that normally runs about one second after system wake.
-    ///
-    /// A fast screen unlock can arrive before `systemWakeTimer` fires. If that
-    /// unlock path merely cancels every wake-related timer, monitoring remains
-    /// suspended forever. This method is idempotent and can be called from both
-    /// the timer and the unlock notification.
-    func completeSystemWakeRecovery() {
-        let hadPendingWork = systemWakeTimer != nil || systemSleep || ble.monitoringSuspended
-        systemWakeTimer?.invalidate()
-        systemWakeTimer = nil
-        guard hadPendingWork else { return }
-
-        bleDebugLog("complete system wake recovery")
-        systemSleep = false
-        applyDockIconVisibility()
-        ble.resumeMonitoringAfterSystemWake()
-        lastWakeAt = Date().timeIntervalSince1970
-    }
-
-    func completePendingSystemWakeRecoveryIfNeeded() {
-        guard systemWakeTimer != nil || systemSleep || ble.monitoringSuspended else { return }
-        completeSystemWakeRecovery()
-    }
-
-    func scheduleWakeUnlock(after delay: TimeInterval, retryCount: Int = 0, device: UUID? = nil, deviceRSSI: Int? = nil) {
-        wakeUnlockTimer?.invalidate()
-        wakeUnlockTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false, block: { [weak self] _ in
-            guard let self = self else { return }
-            self.wakeUnlockTimer = nil
-            self.tryUnlockScreen(retryCount: retryCount, device: device, deviceRSSI: deviceRSSI)
-        })
-    }
-
-    @objc func onDisplayWake() {
-        bleDebugLog("display wake")
-        //unlockedAt = Date().timeIntervalSince1970
-        displaySleep = false
-        lastWakeAt = Date().timeIntervalSince1970
-        lastDisplayWakeRequestAt = 0
-        let device = pendingUnlockDevice
-        let deviceRSSI = pendingUnlockDeviceRSSI
-        pendingUnlockDevice = nil
-        pendingUnlockDeviceRSSI = nil
-        scheduleWakeUnlock(after: 0.75, device: device, deviceRSSI: deviceRSSI)
-    }
-
-    @objc func onDisplaySleep() {
-        bleDebugLog("display sleep")
-        pendingUnlockDevice = nil
-        pendingUnlockDeviceRSSI = nil
-        displaySleep = true
-        cancelUnlockTimers()
-        resetWatchUnlockAttempts()
-        // Do not cancel systemWakeTimer here. It owns the BLE monitoring
-        // resume path and the Dock icon restoration. If display sleep happens
-        // while wake recovery is still pending, complete it immediately so the
-        // later timer cannot schedule an unlock attempt after the display is off.
-        if systemWakeTimer != nil {
-            completeSystemWakeRecovery()
-        }
-    }
-
-    @objc func onSystemWake() {
-        bleDebugLog("system wake")
-        syncAutoLockPauseExpiration()
-        systemWakeTimer?.invalidate()
-        systemWakeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false, block: { [weak self] _ in
-            guard let self = self else { return }
-            bleDebugLog("delayed system wake job")
-            self.syncAutoLockPauseExpiration()
-            self.completeSystemWakeRecovery()
-            self.scheduleWakeUnlock(after: 1.0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                self?.evaluateActiveWiFiProfile(showToast: true)
-            }
-        })
-    }
-    
-    @objc func onSystemSleep() {
-        bleDebugLog("system sleep")
-        pendingUnlockDevice = nil
-        pendingUnlockDeviceRSSI = nil
-        pendingLockDevice = nil
-        pendingLockDeviceRSSI = nil
-        systemSleep = true
-        lastSystemSleepStartedAt = Date().timeIntervalSince1970
-        cancelPreLockCountdownIfNeeded()
-        cancelAllWakeTimers()
-        resetWatchUnlockAttempts()
-        cancelAutomaticLockChecks()
-        ble.suspendMonitoringForSystemSleep()
-        // Set activation policy to regular, so the CBCentralManager can scan for peripherals
-        // when the Bluetooth will become on again.
-        // This enables Dock icon but the screen is off anyway.
-        NSApp.setActivationPolicy(.regular)
-        exportExternalStatusIfNeeded(force: true)
-    }
-
-    @objc func onScreenLocked() {
-        bleDebugLog("screen locked")
-        cancelUnlockTimers()
-        resetWatchUnlockAttempts()
-        cancelPreLockCountdownIfNeeded()
-        exportExternalStatusIfNeeded(force: true)
-    }
-
-    @objc func onUnlock() {
-        let unlockedDevice = pendingUnlockDevice
-        let unlockedDeviceRSSI = pendingUnlockDeviceRSSI
-        let unlockMode = currentProximityUnlockMode()
-        let triggeredByWatchUnlock = lastWatchUnlockTriggerAt > 0
-            && (Date().timeIntervalSince1970 - lastWatchUnlockTriggerAt) <= 25.0
-        pendingUnlockDevice = nil
-        pendingUnlockDeviceRSSI = nil
-        cancelUnlockTimers()
-        resetWatchUnlockAttempts()
-        // The system can unlock before the delayed wake-recovery timer fires.
-        // Finish that recovery now instead of cancelling it; otherwise BLE
-        // monitoring stays suspended until the app is restarted.
-        completePendingSystemWakeRecoveryIfNeeded()
-        inScreensaver = false
-        lastSystemSleepStartedAt = 0
-        lastScreensaverStartedAt = 0
-        if triggeredByWatchUnlock {
-            unlockedAt = Date().timeIntervalSince1970
-            recordActivity(.unlocked, device: unlockedDevice, rssi: unlockedDeviceRSSI)
-            runScript("unlocked", device: unlockedDevice, deviceRSSI: unlockedDeviceRSSI)
-            playNowPlaying()
-        }
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
-            guard let self = self else { return }
-            bleDebugLog("onUnlock")
-            if Date().timeIntervalSince1970 >= self.unlockedAt + 10 {
-                let deviceNearby = self.ble.presence || self.ble.hasStableUnlockEvidence()
-                let shouldEmitIntruded = self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED
-                    && unlockMode != .wakeOnly
-                    && (!self.isIntrudedOnlyWhenAwayEnabled() || !deviceNearby)
-                if shouldEmitIntruded {
-                    self.recordActivity(.intruded)
-                    self.runScript("intruded")
-                    self.captureIntruderSnapshotIfEnabled()
-                } else if self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED && deviceNearby {
-                    AppLogger.shared.log(.lock, "屏幕已手动/Watch 解锁，且监控设备就在附近，已跳过非蓝牙解锁告警")
-                }
-                self.playNowPlaying()
-            }
-        })
-        manualLock = false
-        manualLockGraceUntil = 0
-        restoreAudioMuteIfNeeded()
-        // A manual unlock must not be immediately undone just because the
-        // device is still away. Wait for a fresh proximity/lock transition.
-        pendingLockDevice = nil
-        pendingLockDeviceRSSI = nil
-        cancelAutomaticLockChecks()
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
-            self?.runAutomaticUpdateCheck()
-        })
-        exportExternalStatusIfNeeded(force: true)
-    }
-
-    @objc func onScreensaverStart() {
-        bleDebugLog("screensaver start")
-        inScreensaver = true
-        lastScreensaverStartedAt = Date().timeIntervalSince1970
-        exportExternalStatusIfNeeded(force: true)
-    }
-
-    @objc func onScreensaverStop() {
-        bleDebugLog("screensaver stop")
-        inScreensaver = false
-        lastScreensaverStartedAt = 0
-        exportExternalStatusIfNeeded(force: true)
     }
 
     func toggleMonitoredDevice(uuid: UUID) {
@@ -3934,127 +3562,6 @@ struct DeviceMenuItemView {
         prefs.set(true, forKey: pauseNowPlayingNoticeShownKey)
     }
 
-    func keychainQuery(service: String) -> [String: Any] {
-        [
-            String(kSecClass): kSecClassGenericPassword,
-            String(kSecAttrAccount): NSUserName(),
-            String(kSecAttrService): service,
-        ]
-    }
-
-    func currentKeychainServiceIdentifier() -> String {
-        Bundle.main.bundleIdentifier ?? currentAppBundleIdentifier
-    }
-
-    func keychainServiceIdentifiersForLookup() -> [String] {
-        [currentKeychainServiceIdentifier()] + legacyMainBundleIdentifiers
-    }
-
-    func retrievePasswordData(service: String) -> (status: OSStatus, data: Data?) {
-        var query = keychainQuery(service: service)
-        query[String(kSecReturnData)] = kCFBooleanTrue!
-        query[String(kSecMatchLimit)] = kSecMatchLimitOne
-
-        var item: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        return (status, item as? Data)
-    }
-    
-    /// Check whether a password entry exists in Keychain using attributes only
-    /// (never reads secret data, so it will not trigger a Keychain auth prompt).
-    func hasStoredPassword() -> Bool {
-        for service in keychainServiceIdentifiersForLookup() {
-            var query = keychainQuery(service: service)
-            query[String(kSecReturnAttributes)] = kCFBooleanTrue!
-            query[String(kSecMatchLimit)] = kSecMatchLimitOne
-            let status = SecItemCopyMatching(query as CFDictionary, nil)
-            if status == errSecSuccess {
-                return true
-            }
-        }
-        return false
-    }
-
-    func updatePasswordMenuItem() {
-        let configured = hasStoredPassword()
-        setPasswordMenuItem?.title = configured ? t("set_password_configured") : t("set_password")
-        notifyModernUI()
-    }
-
-    func deleteStoredPassword() {
-        for service in keychainServiceIdentifiersForLookup() {
-            let query = keychainQuery(service: service)
-            SecItemDelete(query as CFDictionary)
-        }
-        updatePasswordMenuItem()
-    }
-
-    func storePassword(_ password: String) {
-        guard let pw = password.data(using: .utf8) else {
-            errorModal("Failed to encode password")
-            return
-        }
-        
-        let deleteQuery = keychainQuery(service: currentKeychainServiceIdentifier())
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let query: [String: Any] = [
-            String(kSecClass): kSecClassGenericPassword,
-            String(kSecAttrAccount): NSUserName(),
-            String(kSecAttrService): currentKeychainServiceIdentifier(),
-            String(kSecAttrLabel): "BLEUnlock",
-            String(kSecAttrAccessible): kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            String(kSecValueData): pw,
-        ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            let err = SecCopyErrorMessageString(status, nil)
-            errorModal("Failed to store password to Keychain", info: err as String? ?? "Status \(status)")
-            return
-        }
-        updatePasswordMenuItem()
-    }
-
-    func fetchPassword(warn: Bool = false) -> String? {
-        var lastFailureStatus: OSStatus?
-
-        for service in keychainServiceIdentifiersForLookup() {
-            let result = retrievePasswordData(service: service)
-            if result.status == errSecItemNotFound {
-                continue
-            }
-            guard result.status == errSecSuccess else {
-                lastFailureStatus = result.status
-                continue
-            }
-            guard let data = result.data else {
-                errorModal("Failed to convert password")
-                return nil
-            }
-            guard let password = String(data: data, encoding: .utf8) else {
-                errorModal("Stored password is unreadable", info: "The Keychain item may be corrupted. Please set the password again.")
-                return nil
-            }
-
-            if service != currentKeychainServiceIdentifier() {
-                storePassword(password)
-            }
-            return password
-        }
-
-        if let status = lastFailureStatus {
-            let info = SecCopyErrorMessageString(status, nil)
-            errorModal("Failed to retrieve password", info: info as String? ?? "Status \(status)")
-            return nil
-        }
-
-        bleDebugLog("Password is not stored")
-        if warn {
-            errorModal(t("password_not_set"))
-        }
-        return nil
-    }
-
     func migrateLegacyDefaultsIfNeeded() {
         guard !prefs.bool(forKey: legacyBundleIDMigrationKey) else { return }
 
@@ -4090,44 +3597,6 @@ struct DeviceMenuItemView {
         migrateLegacyDefaultsIfNeeded()
     }
     
-    @objc func askPassword() {
-        if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
-            ui.openPasswordDialog()
-            return
-        }
-        let alreadySet = hasStoredPassword()
-        let msg = NSAlert()
-        msg.addButton(withTitle: t("ok"))
-        msg.addButton(withTitle: t("cancel"))
-        if alreadySet {
-            msg.addButton(withTitle: t("clear_password"))
-            msg.messageText = t("password_already_set_title")
-            msg.informativeText = t("password_already_set_info")
-        } else {
-            msg.messageText = t("enter_password")
-            msg.informativeText = t("password_info")
-        }
-        msg.window.title = "BLEUnlock"
-
-        let txt = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
-        if alreadySet {
-            txt.placeholderString = t("password_already_set_placeholder")
-        }
-        msg.accessoryView = txt
-        msg.window.initialFirstResponder = txt
-        NSApp.activate(ignoringOtherApps: true)
-        let response = msg.runModal()
-        
-        if response == .alertFirstButtonReturn {
-            let pw = txt.stringValue
-            if !pw.isEmpty {
-                storePassword(pw)
-            }
-        } else if alreadySet && response == .alertThirdButtonReturn {
-            deleteStoredPassword()
-        }
-    }
-    
     @objc func setRSSIThreshold() {
         let msg = NSAlert()
         msg.addButton(withTitle: t("ok"))
@@ -4156,6 +3625,7 @@ struct DeviceMenuItemView {
         prefs.set(value, forKey: "unlockRSSI")
         ble.unlockRSSI = value
         AppLogger.shared.log(.lock, "更新解锁阈值：\(value == ble.UNLOCK_DISABLED ? "禁用" : "\(value) dBm")")
+        syncActiveWiFiProfileIfNeeded { $0.unlockRSSI = value }
         ble.recheckProximityAfterThresholdChange()
         refreshSettingsMenus()
         scheduleWebDAVAutoBackupIfNeeded()
@@ -4166,6 +3636,7 @@ struct DeviceMenuItemView {
         prefs.set(value, forKey: "lockRSSI")
         ble.lockRSSI = value
         AppLogger.shared.log(.lock, "更新锁定阈值：\(value == ble.LOCK_DISABLED ? "禁用" : "\(value) dBm")")
+        syncActiveWiFiProfileIfNeeded { $0.lockRSSI = value }
         ble.recheckProximityAfterThresholdChange()
         refreshSettingsMenus()
         scheduleWebDAVAutoBackupIfNeeded()
@@ -4191,6 +3662,7 @@ struct DeviceMenuItemView {
     func setLockDelayValue(_ value: Int) {
         prefs.set(value, forKey: "lockDelay")
         ble.proximityTimeout = Double(value)
+        syncActiveWiFiProfileIfNeeded { $0.lockDelay = value }
         scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
@@ -4273,6 +3745,11 @@ struct DeviceMenuItemView {
         setWakeWithoutUnlockingValue(flags.wakeWithoutUnlocking)
         setTriggerWatchUnlockValue(flags.triggerWatchUnlock)
         setAdaptiveUnlockFallbackValue(flags.adaptiveWatchFallback)
+        syncActiveWiFiProfileIfNeeded { profile in
+            if profile.unlockModeRaw != nil {
+                profile.unlockModeRaw = mode.rawValue
+            }
+        }
     }
 
     func setPauseNowPlayingValue(_ value: Bool) {
@@ -5108,6 +4585,7 @@ struct DeviceMenuItemView {
         updateWiFiProfileMonitorTimer()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.evaluateActiveWiFiProfile(showToast: false)
+            self?.verifyKeychainAuthorizationOnDesktopIfNeeded()
         }
         let monitoredUUIDs = loadMonitoredUUIDs()
         // Resolve MAC addresses for monitored devices at startup so cross-correlation works

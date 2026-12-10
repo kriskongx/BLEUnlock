@@ -150,9 +150,12 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var hasBluetoothPermission: Bool = true
     @Published var hasAccessibilityPermission: Bool = true
     @Published var needsAccessibilityPermission: Bool = true
+    @Published var hasKeychainSilentAccess: Bool = true
 
     var hasMissingPermissions: Bool {
-        !hasBluetoothPermission || (needsAccessibilityPermission && !hasAccessibilityPermission)
+        !hasBluetoothPermission
+            || (needsAccessibilityPermission && !hasAccessibilityPermission)
+            || !hasKeychainSilentAccess
     }
 
     var missingPermissionsSummary: String {
@@ -162,6 +165,9 @@ final class BLEUnlockUIStore: ObservableObject {
         }
         if needsAccessibilityPermission && !hasAccessibilityPermission {
             missing.append(t("ui_permission_accessibility"))
+        }
+        if !hasKeychainSilentAccess {
+            missing.append(t("ui_permission_keychain"))
         }
         return missing.joined(separator: "、")
     }
@@ -479,6 +485,7 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.hasBluetoothPermission, to: app.ble.isBluetoothAuthorized)
         setIfChanged(\.needsAccessibilityPermission, to: app.requiresAccessibilityPermission())
         setIfChanged(\.hasAccessibilityPermission, to: app.checkAccessibility(showPrompt: false))
+        setIfChanged(\.hasKeychainSilentAccess, to: !app.isKeychainSilentAuthorizationNeeded())
         setIfChanged(\.currentWiFiSSID, to: app.currentWiFiSSID())
         setIfChanged(\.activeTrustedWiFi, to: app.activeTrustedWiFiSSID())
         setIfChanged(\.hasLocationPermissionForWiFi, to: app.isLocationAuthorizedForWiFi())
@@ -581,7 +588,7 @@ final class BLEUnlockUIStore: ObservableObject {
     }
 
     func rssiSamples(for uuid: UUID) -> [RSSISamplePoint] {
-        appDelegate?.rssiHistory.samples(for: uuid, now: ProcessInfo.processInfo.systemUptime) ?? []
+        appDelegate?.rssiHistory.samples(for: uuid, now: ProcessInfo.processInfo.systemUptime, windowSeconds: 60.0) ?? []
     }
 
     func setCustomScriptItemTriggers(id: UUID, triggers: Set<ScriptTriggerEvent>) {
@@ -677,6 +684,15 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func pickApplicationForLockGuard() {
         appDelegate?.pickApplicationForLockGuard()
+        refreshNow()
+    }
+
+    func activeDisplaySleepAssertionProcesses() -> [String] {
+        appDelegate?.activeDisplaySleepAssertionProcesses() ?? []
+    }
+
+    func pickApplicationForAssertionWhitelist() {
+        appDelegate?.pickApplicationForAssertionWhitelist()
         refreshNow()
     }
 
@@ -913,6 +929,10 @@ final class BLEUnlockUIStore: ObservableObject {
     func openBluetoothPrivacySettings() {
         appDelegate?.openBluetoothPrivacySettings()
         refreshPermissionsNow()
+    }
+
+    func authorizeKeychainAccess() {
+        appDelegate?.authorizeKeychainAccessOnDesktop()
     }
 
     func recheckPermissions() {
