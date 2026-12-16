@@ -119,6 +119,12 @@ struct FeatureTests {
         hist.remap(from: u1, to: u2)
         expect(hist.samples(for: u1, now: 175).isEmpty, "Old UUID history should be moved")
         expect(hist.samples(for: u2, now: 175).count == 2, "New UUID should inherit history")
+        let u2b = UUID()
+        hist.append(uuid: u2b, rssi: -58, uptime: 172)
+        hist.remap(from: u2, to: u2b)
+        let mergedSamples = hist.samples(for: u2b, now: 175)
+        expect(mergedSamples.count == 3 && mergedSamples.map(\.uptime) == [120, 170, 172],
+               "Remap must merge into existing new-UUID samples in time order")
 
         let longHist = RSSIHistoryStore(windowSeconds: RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: 3600)
         let u3 = UUID()
@@ -574,6 +580,12 @@ struct FeatureTests {
         expect(insights.weekCanceledLocks == 3 && insights.highCancelRateHint, "3 canceled locks out of 4 attempts must trigger sensitivity hint")
         expect(insights.weekAlerts == 2, "Week alerts must count both intruded and powerUnplugged")
         expect(insights.topDevices.first?.name == "iPhone" && insights.topDevices.first?.count == 2, "Top device must rank iPhone first")
+        expect(ActivityHistoryInsightsBuilder.normalizedTriggerDeviceName("全部 4 台设备（最后：Mr.Kong Apple Watch）") == "Mr.Kong Apple Watch",
+               "Aggregate zh label should resolve to actual trigger device")
+        expect(ActivityHistoryInsightsBuilder.normalizedTriggerDeviceName("All 4 devices (last: Watch)") == "Watch",
+               "Aggregate en label should resolve to actual trigger device")
+        expect(ActivityHistoryInsightsBuilder.normalizedTriggerDeviceName("Mr.Kong AirPods Pro") == "Mr.Kong AirPods Pro",
+               "Plain device name should be unchanged")
 
         // 29. New URL scheme actions (calibrate & status)
         expect(BLEUnlockURLAction.parse(URL(string: "bleunlock://calibrate")!) == .openCalibration, "bleunlock://calibrate must parse to .openCalibration")

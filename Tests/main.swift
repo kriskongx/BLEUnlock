@@ -206,4 +206,28 @@ let allLostDecision = AutomaticLockSafety.decision(
 check(allLostDecision == AutomaticLockDecision(reason: .lost, triggeringIndex: 1),
       "All-away signal-loss attribution should point to the last device that dropped out")
 
+// Lunch-break regression: Watch already lost, iPhone stopped advertising 20s ago
+// (no longer fresh, not yet timed out). Decision must wait, but the evaluator must
+// know the iPhone is still pending signal loss so polling is not cancelled.
+var lunchWatch = ProximityEvidence()
+lunchWatch.observe(rssi: -79, now: 0, unlockRSSI: -60, lockRSSI: -80, maxSampleGap: 12)
+var lunchPhone = ProximityEvidence()
+lunchPhone.observe(rssi: -85, now: 41, unlockRSSI: -60, lockRSSI: -80, maxSampleGap: 12)
+let lunchEarly = AutomaticLockSafety.decision(
+    evidence: [lunchWatch, lunchPhone], requireAllAway: true, now: 61, idleSeconds: 999,
+    awayDelay: 5, signalTimeout: 60, lockOnSignalLoss: true, protectWhileActive: false, maxSampleGap: 12)
+check(lunchEarly == nil, "All-away must wait while one device is between stale and lost")
+check(lunchPhone.lockReason(now: 61, awayDelay: 5, signalTimeout: 60, maxSampleGap: 12) == nil
+      && lunchPhone.isAwaitingSignalLoss(now: 61, signalTimeout: 60),
+      "Stale-but-not-lost device must be reported as pending signal loss")
+let lunchLater = AutomaticLockSafety.decision(
+    evidence: [lunchWatch, lunchPhone], requireAllAway: true, now: 101, idleSeconds: 999,
+    awayDelay: 5, signalTimeout: 60, lockOnSignalLoss: true, protectWhileActive: false, maxSampleGap: 12)
+check(lunchLater?.reason == .lost, "Once the last device times out, all-away must lock without a new sample")
+check(!lunchPhone.isAwaitingSignalLoss(now: 101, signalTimeout: 60), "Timed-out device is no longer pending")
+check(ProximityEvidence(startedAt: 10).isAwaitingSignalLoss(now: 30, signalTimeout: 60),
+      "Never-seen device after (re)start is pending loss from its start time")
+check(!ProximityEvidence().isAwaitingSignalLoss(now: 30, signalTimeout: 60),
+      "Evidence without any timestamp is never pending (prevents endless polling)")
+
 print("Passed \(checks) proximity and activity-safety checks")

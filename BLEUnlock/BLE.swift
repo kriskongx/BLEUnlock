@@ -918,7 +918,8 @@ enum LockDeviceLogic: Int {
 }
 
 class MonitoredDeviceState {
-    let uuid: UUID
+    /// Mutable so a privacy-rotation remap can move the state to the new UUID.
+    var uuid: UUID
     weak var peripheral: CBPeripheral?
     var proximityTimer: Timer?
     var signalTimer: Timer?
@@ -928,6 +929,9 @@ class MonitoredDeviceState {
     var connectionTimer: Timer?
     var presence = true
     var lastRSSI: Int?
+    /// Last calibrated RSSI ever observed; survives signal loss so a `.lost`
+    /// lock can be attributed with the device's own final signal value.
+    var lastKnownRSSI: Int?
     var lastCloseNotifyAt: TimeInterval = 0
 
     init(uuid: UUID) {
@@ -1067,8 +1071,14 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         var updatedUUIDs = monitoredUUIDs
         updatedUUIDs.remove(oldUUID)
         updatedUUIDs.insert(newUUID)
-        if let oldState = monitoredStates.removeValue(forKey: oldUUID), let p = peripheral {
-            oldState.peripheral = p
+        if let oldState = monitoredStates.removeValue(forKey: oldUUID) {
+            // Keep the state's own uuid in sync with its dictionary key; otherwise
+            // callbacks keyed by `state.uuid` (RSSI history, offsets, roles, logs)
+            // keep targeting the stale UUID after rotation.
+            oldState.uuid = newUUID
+            if let p = peripheral {
+                oldState.peripheral = p
+            }
             monitoredStates[newUUID] = oldState
         }
         monitoredUUIDs = updatedUUIDs
@@ -1241,6 +1251,12 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     func resumeMonitoringAfterSystemWake() {
         guard monitoringSuspended else { return }
         monitoringSuspended = false
+        // Give never-reseen devices a start time so a device that stays absent
+        // after wake can still time out to `.lost` instead of blocking all-away forever.
+        let now = ProcessInfo.processInfo.systemUptime
+        for state in monitoredStates.values where state.evidence.lastSampleAt == nil {
+            state.evidence = ProximityEvidence(startedAt: now)
+        }
         guard scanMode || !monitoredUUIDs.isEmpty else { return }
         scanForPeripherals()
     }
@@ -1387,6 +1403,24 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             }
     }
 
+    /// A lock-eligible device that is already away (presence=false) but sits in
+    /// the gap between "no longer fresh" and "signal timeout": neither `.away`
+    /// nor `.lost` yet. Lock polling must survive this gap, otherwise an
+    /// all-away decision that becomes true only when the device times out is
+    /// never re-evaluated (no new sample, presence already false => no event).
+    func hasPendingSignalLoss() -> Bool {
+        guard lockOnSignalLoss else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        let gap = effectiveSampleGap
+        return monitoredUUIDs.compactMap { monitoredStates[$0] }
+            .filter { role(for: $0.uuid).allowsLock && !$0.presence }
+            .contains {
+                $0.evidence.lockReason(now: now, awayDelay: proximityTimeout,
+                                       signalTimeout: signalTimeout, maxSampleGap: gap) == nil
+                    && $0.evidence.isAwaitingSignalLoss(now: now, signalTimeout: signalTimeout)
+            }
+    }
+
     struct AutomaticLockTrigger {
         let reason: ProximityLockReason
         let device: UUID?
@@ -1411,7 +1445,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         return AutomaticLockTrigger(
             reason: decision.reason,
             device: culprit.uuid,
-            rssi: culprit.evidence.filteredRSSI ?? culprit.lastRSSI
+            rssi: culprit.evidence.filteredRSSI ?? culprit.lastRSSI ?? culprit.lastKnownRSSI
         )
     }
 
@@ -1437,6 +1471,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if state.presence {
                 state.presence = false
                 self.updateAggregatePresence(reason: "lost", device: state.uuid, deviceRSSI: lastRSSI)
+            } else if self.shouldLock {
+                // Device was already away; its timeout may be the last missing
+                // piece of an all-away decision. Re-arm automatic lock checks.
+                self.delegate?.updatePresence(shouldUnlock: self.presence, shouldLock: true,
+                                              reason: "lost", device: state.uuid, deviceRSSI: lastRSSI)
             }
         })
         if let timer = state.signalTimer {
@@ -1492,6 +1531,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                                      maxSampleGap: gap),
               let estimatedRSSI = state.evidence.filteredRSSI else { return }
         state.lastRSSI = estimatedRSSI
+        state.lastKnownRSSI = estimatedRSSI
         onCalibratedRSSI?(state.uuid, estimatedRSSI)
         updateAggregateRSSI()
 

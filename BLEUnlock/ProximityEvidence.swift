@@ -113,6 +113,14 @@ struct ProximityEvidence {
         return nil
     }
 
+    /// True while the device has no confirmed lock reason yet but its last
+    /// observation (or monitoring start) is still inside `signalTimeout`, i.e.
+    /// it will turn into `.lost` on its own if no further sample arrives.
+    func isAwaitingSignalLoss(now: TimeInterval, signalTimeout: TimeInterval) -> Bool {
+        guard let last = lastSampleAt ?? startedAt else { return false }
+        return now - last < signalTimeout
+    }
+
     mutating func expireSignal() {
         samples.removeAll()
         closeSince = nil

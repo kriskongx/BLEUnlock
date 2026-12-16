@@ -814,6 +814,47 @@ struct DeviceMenuItemView {
         notifyModernUI()
     }
 
+    /// Moves UUID-keyed per-device settings (alias / RSSI offset / role) to the
+    /// rotated device's key (its MAC when known, otherwise the new UUID).
+    func migrateDeviceCustomizations(from oldUUID: UUID, to newDevice: Device) {
+        let oldKey = oldUUID.uuidString
+        let newKey: String = {
+            if let mac = newDevice.macAddr, !mac.isEmpty { return canonicalMAC(mac) }
+            return newDevice.uuid.uuidString
+        }()
+        guard oldKey != newKey else { return }
+        var changed = false
+
+        var aliases = loadDeviceAliases()
+        if let v = aliases.removeValue(forKey: oldKey) {
+            if aliases[newKey] == nil { aliases[newKey] = v }
+            deviceAliasesCache = aliases
+            prefs.set(aliases, forKey: deviceAliasesKey)
+            changed = true
+        }
+
+        var offsets = loadDeviceRSSIOffsets()
+        if let v = offsets.removeValue(forKey: oldKey) {
+            if offsets[newKey] == nil { offsets[newKey] = v }
+            deviceRSSIOffsetsCache = offsets
+            prefs.set(offsets, forKey: deviceRSSIOffsetsKey)
+            changed = true
+        }
+
+        var roles = loadDeviceRoles()
+        if let v = roles.removeValue(forKey: oldKey) {
+            if roles[newKey] == nil { roles[newKey] = v }
+            deviceRolesCache = roles
+            prefs.set(roles, forKey: deviceRolesKey)
+            changed = true
+        }
+
+        if changed {
+            macInheritLog("migrateDeviceCustomizations: \(oldKey) -> \(newKey)")
+            scheduleWebDAVAutoBackupIfNeeded()
+        }
+    }
+
     private func loadCachedDeviceNames() -> [String: String] {
         if let cached = deviceCachedNamesCache { return cached }
         let loaded = prefs.dictionary(forKey: deviceCachedNamesKey) as? [String: String] ?? [:]
@@ -2477,6 +2518,7 @@ struct DeviceMenuItemView {
 
     func replaceMonitoredDevice(oldUUID: UUID, with newDevice: Device) {
         rssiHistory.remap(from: oldUUID, to: newDevice.uuid)
+        migrateDeviceCustomizations(from: oldUUID, to: newDevice)
         rememberFriendlyDeviceName(for: newDevice)
         macInheritLog("replaceMonitoredDevice: old=\(oldUUID.uuidString) -> new=\(newDevice.uuid.uuidString) mac=\(newDevice.macAddr ?? "nil") isMonitored=\(ble.isMonitoring(uuid: oldUUID)) menuOpen=\(deviceMenuIsOpen)")
         // Clean up insertion order: remove any prior entry for newUUID (from newDevice)
@@ -3410,7 +3452,10 @@ struct DeviceMenuItemView {
         if let trigger = ble.automaticLockTrigger(idleSeconds: idle, protectWhileActive: protectWhileActive) {
             let reason = trigger.reason
             let device = trigger.device ?? pendingLockDevice
-            let deviceRSSI = trigger.rssi ?? pendingLockDeviceRSSI
+            // Only borrow the pending RSSI when it belongs to the same device;
+            // otherwise a fresh sample from another device (e.g. the iPhone coming
+            // back) would be mislabeled as the lost device's signal.
+            let deviceRSSI = trigger.rssi ?? (trigger.device == nil || trigger.device == pendingLockDevice ? pendingLockDeviceRSSI : nil)
             let countdownSecs = preLockCountdownSeconds()
             let devName = device.map { effectiveDisplayTitle(for: $0) } ?? "unknown"
             let rssiText = deviceRSSI.map { "\($0) dBm" } ?? "nil"
@@ -3480,7 +3525,7 @@ struct DeviceMenuItemView {
         // Otherwise cancel the timer; disabling signal-loss locking must not
         // leave a 1 Hz timer running forever.
         let hasPotentialReason = ble.automaticLockReason(idleSeconds: 0, protectWhileActive: false) != nil
-        if !hasPotentialReason && !ble.hasFreshWeakEvidence() {
+        if !hasPotentialReason && !ble.hasFreshWeakEvidence() && !ble.hasPendingSignalLoss() {
             AppLogger.shared.log(.lock, "弱信号条件已中断（无持续弱信号或广播间隔超时），停止锁屏轮询", dedupWindow: 10)
             pendingLockDevice = nil
             pendingLockDeviceRSSI = nil

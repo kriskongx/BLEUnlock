@@ -319,9 +319,15 @@ final class RSSIHistoryStore {
     }
 
     func remap(from oldUUID: UUID, to newUUID: UUID) {
-        if let existing = samplesByUUID.removeValue(forKey: oldUUID) {
-            samplesByUUID[newUUID] = existing
+        guard oldUUID != newUUID, let existing = samplesByUUID.removeValue(forKey: oldUUID) else { return }
+        // Merge instead of overwrite: the new UUID may already hold samples
+        // collected before the remap happened.
+        var merged = existing + (samplesByUUID[newUUID] ?? [])
+        merged.sort { $0.uptime < $1.uptime }
+        if merged.count > maxSamplesPerDevice {
+            merged.removeFirst(merged.count - maxSamplesPerDevice)
         }
+        samplesByUUID[newUUID] = merged
     }
 
     func prune(keeping validUUIDs: Set<UUID>) {
@@ -2879,6 +2885,26 @@ struct ActivityHistoryInsights: Equatable {
 }
 
 enum ActivityHistoryInsightsBuilder {
+    /// Extracts the actual trigger device from aggregate labels such as
+    /// "全部 4 台设备（最后：Mr.Kong Apple Watch）" / "All 4 devices (last: X)".
+    static func normalizedTriggerDeviceName(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let patterns = [
+            #"（最后：(.+)）$"#,
+            #"\(最后[:：]\s*(.+)\)$"#,
+            #"\(last:\s*(.+)\)$"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let ns = raw as NSString
+            if let m = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 {
+                let inner = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !inner.isEmpty { return inner }
+            }
+        }
+        return raw
+    }
+
     static func build(
         from events: [ActivityEvent],
         now: Date = Date(),
@@ -2904,13 +2930,13 @@ enum ActivityHistoryInsightsBuilder {
             case .unlocked, .woke:
                 weekUnlocks += 1
                 if inToday { todayUnlocks += 1 }
-                if let name = ev.deviceName, !name.isEmpty {
+                if let name = normalizedTriggerDeviceName(ev.deviceName) {
                     deviceCounts[name, default: 0] += 1
                 }
             case .lockedAway, .lockedSignalLost, .lockedManual:
                 weekLocks += 1
                 if inToday { todayLocks += 1 }
-                if let name = ev.deviceName, !name.isEmpty {
+                if let name = normalizedTriggerDeviceName(ev.deviceName) {
                     deviceCounts[name, default: 0] += 1
                 }
             case .lockCanceled:
