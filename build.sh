@@ -65,7 +65,7 @@ BLEUnlock 本地编译脚本
 
 选项:
     -c, --clean       编译前删除 build 目录
-    -i, --install     编译完成后关闭旧进程、安装到 /Applications 并自动重启
+    -i, --install     编译完成后关闭旧进程、安装到 /Applications、自动重启并清理 build 目录
     -d, --dmg         编译完成后生成 BLEUnlock.dmg
     -t, --test        运行单元测试（接近度判定 + 命名/快捷键/信号校准）
     -a, --all         清理 + 编译 + 安装 + 生成 DMG
@@ -158,23 +158,29 @@ run_tests() {
 
     local arch
     arch="$(uname -m)"
-    local macos_target="${arch}-apple-macosx10.13"
+    local macos_target="${arch}-apple-macosx12.0"
 
-    info "1/2 接近度与防误锁逻辑测试…"
+    info "1/3 接近度与防误锁逻辑测试…"
     swiftc -target "${macos_target}" -module-cache-path "${cache_dir}" \
         BLEUnlock/ProximityEvidence.swift \
         Tests/main.swift \
         -o "${TEST_TMPDIR}/test_proximity"
     "${TEST_TMPDIR}/test_proximity"
 
-    info "2/2 设备命名、快捷键与信号校准测试…"
+    info "2/3 设备命名、快捷键、更新器与信号校准测试…"
     swiftc -target "${macos_target}" -module-cache-path "${cache_dir}" \
         -import-objc-header BLEUnlock/BLEUnlock-Bridging-Header.h \
         BLEUnlock/ProximityEvidence.swift \
         BLEUnlock/appleDeviceNames.swift \
         BLEUnlock/LEDeviceInfo.swift \
+        BLEUnlock/BLEAdvertisementParser.swift \
+        BLEUnlock/BLEDevice.swift \
         BLEUnlock/BLE.swift \
         BLEUnlock/FeatureModels.swift \
+        BLEUnlock/SystemHardwareDetectors.swift \
+        BLEUnlock/WebDAVClient.swift \
+        BLEUnlock/EventNotificationClient.swift \
+        BLEUnlock/BackupCrypto.swift \
         BLEUnlock/HotKeyManager.swift \
         BLEUnlock/AppUpdateInstaller.swift \
         Tests/features_test.swift \
@@ -186,6 +192,36 @@ run_tests() {
         -framework IOBluetooth \
         -o "${TEST_TMPDIR}/test_features"
     "${TEST_TMPDIR}/test_features"
+
+    info "3/3 本地化语法与双语一致性检查…"
+    plutil -lint BLEUnlock/Base.lproj/Localizable.strings BLEUnlock/zh-Hans.lproj/Localizable.strings >/dev/null
+    python3 - <<'PY'
+import glob, re, sys
+
+def parse_strings(path):
+    with open(path, encoding='utf-8') as f:
+        return set(re.findall(r'^"([^"]+)"\s*=', f.read(), re.M))
+
+base = parse_strings('BLEUnlock/Base.lproj/Localizable.strings')
+zh = parse_strings('BLEUnlock/zh-Hans.lproj/Localizable.strings')
+only_base = sorted(base - zh)
+only_zh = sorted(zh - base)
+if only_base or only_zh:
+    print(f"Localization mismatch! Only in Base: {only_base}, Only in zh-Hans: {only_zh}", file=sys.stderr)
+    sys.exit(1)
+code = "\n".join(open(p, encoding='utf-8').read() for p in glob.glob('BLEUnlock/*.swift'))
+used_keys = set(re.findall(r'(?:\bt|NSLocalizedString)\(\s*"([^"]+)"', code))
+missing_in_strings = sorted(k for k in used_keys if k not in base)
+if missing_in_strings:
+    print(f"Missing localization keys referenced in code: {missing_in_strings}", file=sys.stderr)
+    sys.exit(1)
+literals = set(re.findall(r'"([a-z0-9_]+)"', code))
+unreferenced = sorted(k for k in base if k not in literals)
+if unreferenced:
+    print(f"Unreferenced localization keys: {unreferenced}", file=sys.stderr)
+    sys.exit(1)
+print(f"Passed localization audit ({len(base)} keys in Base & zh-Hans, 0 missing, 0 undefined, 0 unreferenced)")
+PY
 
     success "全部单元测试通过"
     exit 0
@@ -523,6 +559,23 @@ if [[ "${CREATE_DMG}" == true ]]; then
 fi
 
 # ============================================================
+# Cleanup build directory after install
+# ============================================================
+
+CLEANED_BUILD=false
+if [[ "${INSTALL}" == true && -d "${BUILD_DIR}" ]]; then
+    step "清理构建目录"
+    if [[ "${CREATE_DMG}" == true ]]; then
+        find "${BUILD_DIR}" -mindepth 1 -maxdepth 1 ! -name "${DMG_NAME}" -exec rm -rf {} +
+        success "已清理构建缓存（保留 ${BUILD_DIR}/${DMG_NAME}）"
+    else
+        rm -rf "${BUILD_DIR}"
+        success "已清理构建目录: ${BUILD_DIR}"
+    fi
+    CLEANED_BUILD=true
+fi
+
+# ============================================================
 # Result
 # ============================================================
 
@@ -531,9 +584,11 @@ echo -e "${GREEN}${BOLD}========================================${RESET}"
 echo -e "${GREEN}${BOLD} BLEUnlock 构建完成${RESET}"
 echo -e "${GREEN}${BOLD}========================================${RESET}"
 
-echo
-echo -e "App:"
-echo -e "  ${CYAN}${APP_PATH}${RESET}"
+if [[ "${CLEANED_BUILD}" == false ]]; then
+    echo
+    echo -e "App:"
+    echo -e "  ${CYAN}${APP_PATH}${RESET}"
+fi
 
 if [[ "${CREATE_DMG}" == true ]]; then
     echo
