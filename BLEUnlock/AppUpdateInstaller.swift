@@ -78,11 +78,32 @@ enum UpdateReleaseParser {
     }
 }
 
+enum CodeSignIdentityInfo: Equatable {
+    case signed(teamID: String?, authority: String)
+    case adhoc
+    case unsigned
+
+    var displayLabel: String {
+        switch self {
+        case .signed(let teamID, let authority):
+            if let teamID, !teamID.isEmpty {
+                return "\(authority) (\(teamID))"
+            }
+            return authority
+        case .adhoc:
+            return NSLocalizedString("ui_update_sign_adhoc", comment: "")
+        case .unsigned:
+            return NSLocalizedString("ui_update_sign_unsigned", comment: "")
+        }
+    }
+}
+
 enum AppUpdateInstallState: Equatable {
     case idle
     case downloading(receivedBytes: Int64, totalBytes: Int64)
     case verifyingChecksum
     case extracting
+    case confirmingSignatureChange(detail: String)
     case installing
     case failed(String)
     case cancelled
@@ -134,6 +155,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
     private var downloadTask: URLSessionDownloadTask?
     private var isCancelledFlag = false
     private var stagingDir: URL?
+    private var pendingSwapPayload: (stagedAppURL: URL, targetAppURL: URL, backupAppURL: URL, stagingDir: URL)?
     private var expectedSHA256URL: URL?
     private var expectedFilename: String?
     private var onStateChange: ((AppUpdateInstallState) -> Void)?
@@ -349,6 +371,56 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    static func parseCodeSignIdentity(from output: String) -> CodeSignIdentityInfo {
+        let lower = output.lowercased()
+        if lower.contains("code object is not signed at all") {
+            return .unsigned
+        }
+        var teamID: String?
+        var authority: String?
+        var isAdhoc = false
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("TeamIdentifier=") {
+                let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty && value.lowercased() != "not set" {
+                    teamID = value
+                }
+            } else if authority == nil && line.hasPrefix("Authority=") {
+                let value = String(line.dropFirst("Authority=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty {
+                    authority = value
+                }
+            } else if line.hasPrefix("Signature=adhoc") {
+                isAdhoc = true
+            }
+        }
+        if let authority {
+            return .signed(teamID: teamID, authority: authority)
+        }
+        if isAdhoc {
+            return .adhoc
+        }
+        return .unsigned
+    }
+
+    /// Returns `true` when replacing `current` with `candidate` is likely to
+    /// invalidate macOS TCC (Accessibility) or Keychain ACL approvals.
+    static func signatureChangesRequirePermissionReapproval(
+        current: CodeSignIdentityInfo,
+        candidate: CodeSignIdentityInfo
+    ) -> Bool {
+        switch (current, candidate) {
+        case (.signed(let curTeam, let curAuth), .signed(let newTeam, let newAuth)):
+            if let curTeam, let newTeam, !curTeam.isEmpty, !newTeam.isEmpty {
+                return curTeam != newTeam
+            }
+            return curAuth != newAuth
+        default:
+            return true
+        }
+    }
+
     // MARK: - Execution Flow
 
     func startInstall(
@@ -410,6 +482,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         downloadTask = nil
         session = nil
         stagingDir = nil
+        pendingSwapPayload = nil
         lock.unlock()
 
         task?.cancel()
@@ -451,6 +524,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         downloadTask = nil
         session = nil
         stagingDir = nil
+        pendingSwapPayload = nil
         lock.unlock()
 
         activeSession?.invalidateAndCancel()
@@ -572,36 +646,99 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
 
             if isCancelled() { throw AppUpdateError.cancelled }
 
-            emitState(.installing)
-
             let targetAppURL = Self.resolveInstallDestination(currentBundleURL: Bundle.main.bundleURL)
             let backupAppURL = stagingDir.appendingPathComponent("BLEUnlock-backup.app", isDirectory: true)
-            let scriptURL = stagingDir.appendingPathComponent("apply_update.sh")
-            try Self.makeApplyScriptContents().write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
-            try launchApplyScript(
-                scriptURL: scriptURL,
+            let currentIdentity = inspectCodeSignIdentity(at: Bundle.main.bundleURL)
+            let candidateIdentity = inspectCodeSignIdentity(at: stagedAppURL)
+            if Self.signatureChangesRequirePermissionReapproval(current: currentIdentity, candidate: candidateIdentity) {
+                let detail = String(
+                    format: NSLocalizedString("ui_update_sign_change_warning", comment: ""),
+                    currentIdentity.displayLabel,
+                    candidateIdentity.displayLabel
+                )
+                lock.lock()
+                self.pendingSwapPayload = (stagedAppURL, targetAppURL, backupAppURL, stagingDir)
+                lock.unlock()
+                emitState(.confirmingSignatureChange(detail: detail))
+                return
+            }
+
+            try finishSwapAndRelaunch(
                 stagedAppURL: stagedAppURL,
                 targetAppURL: targetAppURL,
                 backupAppURL: backupAppURL,
                 stagingDir: stagingDir
             )
-
-            // Detach stagingDir ownership from this instance so deinit/cancel won't delete it while apply_update.sh runs.
-            lock.lock()
-            self.stagingDir = nil
-            let terminateCallback = onReadyToTerminate
-            lock.unlock()
-
-            DispatchQueue.main.async {
-                terminateCallback?()
-            }
         } catch AppUpdateError.cancelled {
             cleanupStagingAndSession()
         } catch {
             fail(error)
         }
+    }
+
+    func confirmInstallAfterSignatureWarning() {
+        lock.lock()
+        let payload = pendingSwapPayload
+        pendingSwapPayload = nil
+        lock.unlock()
+        guard let payload else { return }
+
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                if self.isCancelled() { throw AppUpdateError.cancelled }
+                try self.finishSwapAndRelaunch(
+                    stagedAppURL: payload.stagedAppURL,
+                    targetAppURL: payload.targetAppURL,
+                    backupAppURL: payload.backupAppURL,
+                    stagingDir: payload.stagingDir
+                )
+            } catch AppUpdateError.cancelled {
+                self.cleanupStagingAndSession()
+            } catch {
+                self.fail(error)
+            }
+        }
+    }
+
+    private func finishSwapAndRelaunch(
+        stagedAppURL: URL,
+        targetAppURL: URL,
+        backupAppURL: URL,
+        stagingDir: URL
+    ) throws {
+        emitState(.installing)
+        let scriptURL = stagingDir.appendingPathComponent("apply_update.sh")
+        try Self.makeApplyScriptContents().write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+        try launchApplyScript(
+            scriptURL: scriptURL,
+            stagedAppURL: stagedAppURL,
+            targetAppURL: targetAppURL,
+            backupAppURL: backupAppURL,
+            stagingDir: stagingDir
+        )
+
+        lock.lock()
+        self.stagingDir = nil
+        let terminateCallback = onReadyToTerminate
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            terminateCallback?()
+        }
+    }
+
+    private func inspectCodeSignIdentity(at appURL: URL) -> CodeSignIdentityInfo {
+        guard let res = try? runProcess(
+            executable: "/usr/bin/codesign",
+            arguments: ["-dv", "--verbose=4", appURL.path]
+        ) else {
+            return .unsigned
+        }
+        return Self.parseCodeSignIdentity(from: res.stderr)
     }
 
     private func fetchExpectedSHA256(from url: URL, expectedFilename: String) throws -> String {

@@ -16,13 +16,13 @@ struct RSSIChartDeviceItem: Identifiable, Equatable {
     let rssi: Int?
 }
 
-@available(macOS 12.0, *)
 final class RSSIChartDetailStore: ObservableObject {
     weak var appDelegate: AppDelegate?
     @Published var selectedUUID: UUID
     @Published var devices: [RSSIChartDeviceItem] = []
     @Published var samples: [RSSISamplePoint] = []
     @Published var allDeviceSamples: [UUID: [RSSISamplePoint]] = [:]
+    @Published var eventMarkers: [RSSIChartEventMarker] = []
     @Published var unlockRSSI: Int? = nil
     @Published var lockRSSI: Int? = nil
     @Published var currentRSSI: Int? = nil
@@ -141,13 +141,18 @@ final class RSSIChartDetailStore: ObservableObject {
         allDeviceSamples = map
         let fallback = app.rssiHistory.samples(for: selectedUUID, now: now, windowSeconds: window)
         samples = map[selectedUUID] ?? (preserveFrozenTimestamp ? fallback.filter { $0.uptime <= now } : fallback)
+        eventMarkers = RSSIChartEventMarker.markers(
+            from: app.activityHistory,
+            nowDate: Date(),
+            nowUptime: now,
+            windowSeconds: window
+        )
         currentRSSI = app.displayedRSSI(for: selectedUUID)
         unlockRSSI = ble.unlockRSSI != ble.UNLOCK_DISABLED ? ble.unlockRSSI : nil
         lockRSSI = ble.lockRSSI != ble.LOCK_DISABLED ? ble.lockRSSI : nil
     }
 }
 
-@available(macOS 12.0, *)
 private struct HoverScrubModifier: ViewModifier {
     var onMove: (CGPoint?) -> Void
 
@@ -167,7 +172,6 @@ private struct HoverScrubModifier: ViewModifier {
     }
 }
 
-@available(macOS 12.0, *)
 private final class HorizontalScrollController: ObservableObject {
     @Published var canScrollLeft: Bool = false
     @Published var canScrollRight: Bool = false
@@ -213,7 +217,6 @@ private final class HorizontalScrollController: ObservableObject {
     }
 }
 
-@available(macOS 12.0, *)
 private struct HorizontalScrollHelper: NSViewRepresentable {
     let controller: HorizontalScrollController
 
@@ -319,7 +322,6 @@ private struct HorizontalScrollHelper: NSViewRepresentable {
     }
 }
 
-@available(macOS 12.0, *)
 struct RSSIChartDetailView: View {
     @ObservedObject var chartStore: RSSIChartDetailStore
     @StateObject private var pillScrollController = HorizontalScrollController()
@@ -697,6 +699,45 @@ struct RSSIChartDetailView: View {
                             .position(x: w - rightPad - 36, y: min(h - bottomPad - 8, y + 9))
                     }
 
+                    // Activity event vertical markers (unlock / lock / cancel / intruded)
+                    ForEach(chartStore.eventMarkers) { marker in
+                        let mx = xPos(for: marker.uptime, width: w, leftPad: leftPad, rightPad: rightPad)
+                        let markerStyle: (color: Color, symbol: String, label: String) = {
+                            switch marker.kind {
+                            case .unlocked, .woke:
+                                return (.green, "lock.open.fill", t("ui_event_unlocked"))
+                            case .lockedAway:
+                                return (.orange, "lock.fill", t("ui_event_locked_away"))
+                            case .lockedSignalLost:
+                                return (.orange, "wifi.slash", t("ui_event_locked_lost"))
+                            case .lockCanceled:
+                                return (.blue, "arrow.uturn.backward.circle.fill", t("ui_event_lock_canceled"))
+                            case .intruded:
+                                return (.red, "exclamationmark.shield.fill", t("ui_trigger_intruded"))
+                            default:
+                                return (.secondary, "circle.fill", "")
+                            }
+                        }()
+                        let ageText = RSSIChartTimeRange.formatAge(max(0, chartStore.nowUptime - marker.uptime))
+                        let devPart = marker.deviceName.map { " · \($0)" } ?? ""
+                        let rssiPart = marker.rssi.map { " (\($0) dBm)" } ?? ""
+
+                        Path { p in
+                            p.move(to: CGPoint(x: mx, y: topPad + 8))
+                            p.addLine(to: CGPoint(x: mx, y: h - bottomPad))
+                        }
+                        .stroke(markerStyle.color.opacity(0.45), style: StrokeStyle(lineWidth: 1.0, dash: [2, 3]))
+
+                        Image(systemName: markerStyle.symbol)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(markerStyle.color)
+                            .padding(3)
+                            .background(Circle().fill(Color(NSColor.windowBackgroundColor).opacity(0.92)))
+                            .overlay(Circle().strokeBorder(markerStyle.color.opacity(0.5), lineWidth: 0.75))
+                            .position(x: min(w - rightPad - 8, max(leftPad + 8, mx)), y: topPad + 6)
+                            .help("\(markerStyle.label)\(devPart)\(rssiPart) · \(ageText)")
+                    }
+
                     // Gradient area fill & live curve(s)
                     if overlayAllDevices && chartStore.devices.count > 1 {
                         ForEach(Array(chartStore.devices.enumerated()), id: \.element.id) { idx, dev in
@@ -858,7 +899,6 @@ struct RSSIChartDetailView: View {
 
 // MARK: - Interactive Distance Calibration Wizard
 
-@available(macOS 12.0, *)
 struct DistanceCalibrationWizardView: View {
     private enum WizardPhase {
         case nearIdle
@@ -880,6 +920,7 @@ struct DistanceCalibrationWizardView: View {
     @State private var recommendation: DistanceCalibrationRecommendation? = nil
     @State private var selectedProfileID: UUID? = nil
     @State private var appliedSuccess: Bool = false
+    @State private var appliedOffsetSuccess: Bool = false
     @State private var sampleTimer: Timer? = nil
 
     private var activeDevice: UIDeviceRow? {
@@ -1198,6 +1239,38 @@ struct DistanceCalibrationWizardView: View {
                     .controlSize(.regular)
                 }
                 .padding(.top, 2)
+
+                if store.monitoredDevices.count > 1,
+                   let dev = activeDevice,
+                   store.unlockRSSI < 0,
+                   store.lockRSSI < 0 {
+                    let recOffset = DistanceCalibrationCalculator.recommendedDeviceOffset(
+                        nearMedian: rec.nearMedian,
+                        farMedian: rec.farMedian,
+                        currentOffset: dev.rssiOffset,
+                        globalUnlockRSSI: store.unlockRSSI,
+                        globalLockRSSI: store.lockRSSI
+                    )
+                    let offsetText = recOffset >= 0 ? "+\(recOffset)" : "\(recOffset)"
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                        Text(String(format: t("ui_calib_device_offset_hint"), dev.title, offsetText))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 6)
+                        Button(appliedOffsetSuccess ? t("ui_calib_applied_ok") : t("ui_calib_apply_offset_btn")) {
+                            store.setDeviceRSSIOffset(recOffset, for: dev.id)
+                            appliedOffsetSuccess = true
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
+                }
             } else {
                 Text(t("ui_calib_insufficient_samples"))
                     .font(.system(size: 12))
@@ -1228,6 +1301,7 @@ struct DistanceCalibrationWizardView: View {
         stopTimer()
         nearSamples = []
         appliedSuccess = false
+        appliedOffsetSuccess = false
         phase = .nearSampling
         countdownRemaining = 5.0
         if let r = activeDevice?.rssi { nearSamples.append(r) }

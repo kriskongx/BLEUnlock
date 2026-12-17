@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Quick Actions Customization Window
 
-@available(macOS 12.0, *)
 struct QuickActionsEditorView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var onClose: () -> Void
@@ -182,7 +181,6 @@ struct QuickActionsEditorView: View {
 
 // MARK: - Quick Action Drag-and-Drop Delegate
 
-@available(macOS 12.0, *)
 private struct QuickActionDropDelegate: DropDelegate {
     let targetItem: QuickActionItem
     @Binding var draggingItem: QuickActionItem?
@@ -210,7 +208,6 @@ private struct QuickActionDropDelegate: DropDelegate {
 
 // MARK: - Password Editor Window
 
-@available(macOS 12.0, *)
 struct PasswordEditorView: View {
     let alreadySet: Bool
     let username: String
@@ -353,7 +350,6 @@ struct PasswordEditorView: View {
 
 // MARK: - About Window
 
-@available(macOS 12.0, *)
 struct AboutView: View {
     private enum UpdatePillState: Equatable {
         case idle
@@ -559,7 +555,6 @@ struct AboutView: View {
     }
 }
 
-@available(macOS 12.0, *)
 private struct AboutLinkRow: View {
     let symbol: String
     let title: String
@@ -605,7 +600,6 @@ private struct AboutLinkRow: View {
 
 // MARK: - In-App Update Installer Dialog
 
-@available(macOS 12.0, *)
 final class UpdateInstallerStore: ObservableObject {
     let currentVersion: String
     @Published var package: UpdatePackage
@@ -628,7 +622,7 @@ final class UpdateInstallerStore: ObservableObject {
         switch state {
         case .idle, .failed, .cancelled:
             return true
-        case .downloading, .verifyingChecksum, .extracting, .installing:
+        case .downloading, .verifyingChecksum, .extracting, .confirmingSignatureChange, .installing:
             return false
         }
     }
@@ -637,14 +631,14 @@ final class UpdateInstallerStore: ObservableObject {
         switch state {
         case .downloading, .verifyingChecksum, .extracting, .installing:
             return true
-        case .idle, .failed, .cancelled:
+        case .idle, .confirmingSignatureChange, .failed, .cancelled:
             return false
         }
     }
 
     var canCancel: Bool {
         switch state {
-        case .downloading, .verifyingChecksum, .extracting:
+        case .downloading, .verifyingChecksum, .extracting, .confirmingSignatureChange:
             return true
         case .idle, .installing, .failed, .cancelled:
             return false
@@ -677,6 +671,10 @@ final class UpdateInstallerStore: ObservableObject {
         )
     }
 
+    func confirmSignatureChangeAndInstall() {
+        installer?.confirmInstallAfterSignatureWarning()
+    }
+
     func cancelIfActive() {
         guard canCancel else { return }
         installer?.cancel()
@@ -684,7 +682,6 @@ final class UpdateInstallerStore: ObservableObject {
     }
 }
 
-@available(macOS 12.0, *)
 struct UpdateInstallerView: View {
     @ObservedObject var store: UpdateInstallerStore
     var onLayoutChange: () -> Void
@@ -838,6 +835,27 @@ struct UpdateInstallerView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
                 )
+            } else if case .confirmingSignatureChange(let detail) = store.state {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 14))
+                        .foregroundColor(.orange)
+                        .padding(.top, 1)
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.orange.opacity(0.11))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.30), lineWidth: 0.75)
+                )
             } else if case .failed(let message) = store.state {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -915,6 +933,18 @@ struct UpdateInstallerView: View {
                 }
                 .keyboardShortcut(.cancelAction)
             }
+        case .confirmingSignatureChange:
+            HStack(spacing: 8) {
+                Spacer()
+                Button(t("cancel")) {
+                    store.cancelIfActive()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(t("ui_update_continue_install")) {
+                    store.confirmSignatureChangeAndInstall()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
         case .installing:
             HStack {
                 Spacer()
@@ -943,7 +973,6 @@ struct UpdateInstallerView: View {
 
 // MARK: - URL Scheme Integration Guide Dialog
 
-@available(macOS 12.0, *)
 struct URLSchemeGuideView: View {
     private struct CommandEntry: Identifiable {
         let id = UUID()
@@ -1142,7 +1171,6 @@ struct URLSchemeGuideView: View {
 
 // MARK: - Centered Factory Reset Confirmation Dialog
 
-@available(macOS 12.0, *)
 struct FactoryResetConfirmView: View {
     var onCancel: () -> Void
     var onConfirm: (_ clearKeychain: Bool) -> Void
@@ -1215,7 +1243,6 @@ struct FactoryResetConfirmView: View {
 
 // MARK: - Auto-Lock Schedule Editor Window
 
-@available(macOS 12.0, *)
 struct ScheduleEditorView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var onClose: () -> Void
@@ -1422,7 +1449,6 @@ struct ScheduleEditorView: View {
 
 // MARK: - Display Sleep Assertion Process Whitelist Window
 
-@available(macOS 12.0, *)
 struct AssertionWhitelistView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var activeAssertionProcess: String?
@@ -1626,7 +1652,6 @@ struct AssertionWhitelistView: View {
 
 // MARK: - Device Calibration Sheet & Pre-Lock Countdown HUD
 
-@available(macOS 12.0, *)
 struct DeviceCalibrationView: View {
     @ObservedObject var store: BLEUnlockUIStore
     let row: UIDeviceRow

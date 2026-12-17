@@ -27,12 +27,12 @@ private struct SettingsCurrentBodyHeightKey: PreferenceKey {
     }
 }
 
-@available(macOS 12.0, *)
 struct BLEUnlockSettingsView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var onOpenPassword: () -> Void
     var onClearPassword: () -> Void
     var onOpenAbout: () -> Void
+    var onOpenOnboarding: () -> Void
     var onOpenLogs: () -> Void
     var onOpenQuickActions: () -> Void
     var onOpenSchedule: () -> Void
@@ -1353,6 +1353,7 @@ struct BLEUnlockSettingsView: View {
             ) {
                 toggleRow(
                     title: t("passive_mode"),
+                    subtitle: t("ui_passive_mode_caption"),
                     isOn: Binding(get: { store.passiveMode }, set: { store.setPassiveMode($0) })
                 )
                 SettingsRowDivider()
@@ -1536,6 +1537,71 @@ struct BLEUnlockSettingsView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 SettingsRowDivider()
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("ui_icloud_sync_row"))
+                            .font(.system(size: 13))
+                        Text(store.localSyncFolderPath.isEmpty
+                             ? t("ui_icloud_sync_caption")
+                             : (store.localSyncFolderPath as NSString).abbreviatingWithTildeInPath)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button(t("ui_icloud_sync_choose_btn")) {
+                        store.chooseLocalSyncBackupFolder()
+                    }
+                    .controlSize(.small)
+                    if !store.localSyncFolderPath.isEmpty {
+                        Button(t("ui_icloud_sync_backup_btn")) {
+                            store.backupToLocalSyncFolder()
+                        }
+                        .controlSize(.small)
+                        Button(t("ui_icloud_sync_restore_btn")) {
+                            store.restoreFromLocalSyncFolder()
+                        }
+                        .controlSize(.small)
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { store.localSyncAutoBackupEnabled },
+                        set: { store.setLocalSyncAutoBackupEnabled($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .help(t("ui_icloud_sync_auto_help"))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                if store.passwordBreakerTripped {
+                    SettingsRowDivider()
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(t("ui_password_breaker_title"))
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text(t("ui_password_breaker_body"))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button(t("ui_password_breaker_reset_btn")) {
+                            store.resetPasswordUnlockBreaker()
+                        }
+                        .controlSize(.small)
+                        Button(t("ui_change_password")) {
+                            onOpenPassword()
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                }
+                SettingsRowDivider()
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t("ui_factory_reset_row"))
@@ -1576,6 +1642,10 @@ struct BLEUnlockSettingsView: View {
                         }
                     }
                     Spacer()
+                    Button(t("ui_open_onboarding_btn")) {
+                        onOpenOnboarding()
+                    }
+                    .controlSize(.small)
                     Button(t("about")) {
                         onOpenAbout()
                     }
@@ -1634,11 +1704,19 @@ struct BLEUnlockSettingsView: View {
         .padding(.vertical, 9)
     }
 
-    private func toggleRow(title: String, isOn: Binding<Bool>, disabled: Bool = false) -> some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundColor(disabled ? .secondary : .primary)
+    private func toggleRow(title: String, subtitle: String? = nil, isOn: Binding<Bool>, disabled: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundColor(disabled ? .secondary : .primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer()
             Toggle("", isOn: isOn)
                 .toggleStyle(.switch)
@@ -1647,7 +1725,7 @@ struct BLEUnlockSettingsView: View {
                 .disabled(disabled)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7.5)
+        .padding(.vertical, subtitle == nil ? 7.5 : 8.5)
     }
 
     private func rssiSliderRow(

@@ -2,6 +2,7 @@ import AVFoundation
 import Cocoa
 import CoreImage
 import IOKit.ps
+import UniformTypeIdentifiers
 
 // MARK: - Intruder Silent Camera Snapshot Capturer
 
@@ -36,25 +37,21 @@ final class IntruderCameraCapturer: NSObject, AVCaptureVideoDataOutputSampleBuff
     private var finished = false
 
     func captureJPEG(completion: @escaping (Result<Data, Error>) -> Void) {
-        if #available(macOS 10.14, *) {
-            switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .authorized:
-                startCaptureSession(completion: completion)
-            case .notDetermined:
-                AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
-                    if granted {
-                        self?.startCaptureSession(completion: completion)
-                    } else {
-                        DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
-                    }
-                }
-            case .denied, .restricted:
-                DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
-            @unknown default:
-                DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
-            }
-        } else {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
             startCaptureSession(completion: completion)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                if granted {
+                    self?.startCaptureSession(completion: completion)
+                } else {
+                    DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
+                }
+            }
+        case .denied, .restricted:
+            DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
+        @unknown default:
+            DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
         }
     }
 
@@ -175,11 +172,7 @@ final class PowerSourceMonitor {
     }
 
     static func isOnACPower() -> Bool? {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let type = IOPSGetProvidingPowerSourceType(info)?.takeRetainedValue() as String? else {
-            return nil
-        }
-        return type == kIOPSACPowerValue
+        SystemContextDetector.isOnACPower()
     }
 
     func start() {
@@ -314,7 +307,7 @@ extension AppDelegate {
     func pickApplicationForLockGuard() {
         let panel = NSOpenPanel()
         panel.title = t("ui_app_guard_choose_panel")
-        panel.allowedFileTypes = ["app"]
+        panel.allowedContentTypes = [.applicationBundle]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -331,7 +324,7 @@ extension AppDelegate {
     func pickApplicationForAssertionWhitelist() {
         let panel = NSOpenPanel()
         panel.title = t("ui_app_guard_choose_panel")
-        panel.allowedFileTypes = ["app"]
+        panel.allowedContentTypes = [.applicationBundle]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -353,7 +346,7 @@ extension AppDelegate {
 
     func setIntruderSnapshotEnabled(_ enabled: Bool) {
         prefs.set(enabled, forKey: intruderSnapshotEnabledKey)
-        if enabled, #available(macOS 10.14, *) {
+        if enabled {
             if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .video) { _ in }
             }
@@ -553,6 +546,10 @@ extension AppDelegate {
     func handlePowerSourceChanged(isOnAC: Bool) {
         let previous = lastKnownACPowerState
         lastKnownACPowerState = isOnAC
+        if previous != nil && previous != isOnAC {
+            evaluateActiveWiFiProfile(showToast: true)
+            notifyModernUI()
+        }
         guard previous == true && !isOnAC else { return }
         guard isPowerUnplugAlertEnabled() else { return }
         let locked = isScreenLocked()
@@ -676,6 +673,8 @@ extension AppDelegate {
             ExternalWiFiProfileSummary(
                 name: p.name,
                 ssids: p.ssids,
+                displayNames: p.displayNames,
+                powerRequirement: p.powerRequirement.rawValue,
                 enabled: p.enabled,
                 isActive: activeWiFiProfileID == p.id,
                 unlockRSSI: p.unlockRSSI,
@@ -734,7 +733,9 @@ extension AppDelegate {
             unlockMode: currentProximityUnlockMode().rawValue,
             accessibilityTrusted: checkAccessibility(showPrompt: false),
             bluetoothAuthorized: ble.isBluetoothAuthorized,
-            keychainSilentAccessOK: !isKeychainSilentAuthorizationNeeded()
+            keychainSilentAccessOK: !isKeychainSilentAuthorizationNeeded(),
+            passwordBreakerTripped: passwordUnlockBreaker.isTripped,
+            clamshellClosedWithoutExternalDisplay: SystemContextDetector.isClamshellClosedWithoutExternalDisplay()
         )
     }
 
@@ -788,7 +789,9 @@ extension AppDelegate {
             unlockMode: snapshot.unlockMode,
             accessibilityTrusted: snapshot.accessibilityTrusted,
             bluetoothAuthorized: snapshot.bluetoothAuthorized,
-            keychainSilentAccessOK: snapshot.keychainSilentAccessOK
+            keychainSilentAccessOK: snapshot.keychainSilentAccessOK,
+            passwordBreakerTripped: snapshot.passwordBreakerTripped,
+            clamshellClosedWithoutExternalDisplay: snapshot.clamshellClosedWithoutExternalDisplay
         )
         if !force && comparable == lastExportedExternalStatus && (now - lastExternalStatusExportUptime) < 15.0 {
             return

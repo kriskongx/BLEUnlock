@@ -1,4 +1,5 @@
 import Cocoa
+import LocalAuthentication
 import Security
 
 extension AppDelegate {
@@ -77,7 +78,7 @@ extension AppDelegate {
         )
     }
 
-    func applyBackupConfig(_ cfg: BLEUnlockBackupConfig) {
+    func applyBackupConfig(_ cfg: BLEUnlockBackupConfig, keepLocalDevices: Bool = false) {
         suppressAutoBackupScheduling = true
         defer { suppressAutoBackupScheduling = false }
 
@@ -180,12 +181,14 @@ extension AppDelegate {
             saveQuickActions(actions)
         }
 
-        deviceAliasesCache = cfg.deviceAliases
-        prefs.set(cfg.deviceAliases, forKey: deviceAliasesKey)
-        deviceRSSIOffsetsCache = cfg.deviceRSSIOffsets
-        prefs.set(cfg.deviceRSSIOffsets, forKey: deviceRSSIOffsetsKey)
-        deviceRolesCache = cfg.deviceRoles
-        prefs.set(cfg.deviceRoles, forKey: deviceRolesKey)
+        if !keepLocalDevices {
+            deviceAliasesCache = cfg.deviceAliases
+            prefs.set(cfg.deviceAliases, forKey: deviceAliasesKey)
+            deviceRSSIOffsetsCache = cfg.deviceRSSIOffsets
+            prefs.set(cfg.deviceRSSIOffsets, forKey: deviceRSSIOffsetsKey)
+            deviceRolesCache = cfg.deviceRoles
+            prefs.set(cfg.deviceRoles, forKey: deviceRolesKey)
+        }
 
         for action in HotKeyAction.allCases {
             if let data = cfg.shortcutsData[action.rawValue],
@@ -281,7 +284,7 @@ extension AppDelegate {
             deleteBackupEncryptionPassphrase()
         }
 
-        if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+        if let ui = modernUI {
             ui.closeSecondaryConfigWindows()
             ui.showStatusToast(
                 symbol: "arrow.counterclockwise.circle.fill",
@@ -293,7 +296,6 @@ extension AppDelegate {
 
         applyDockIconVisibility()
         updateStatusBarAppearance()
-        refreshSettingsMenus()
         notifyModernUI()
         AppLogger.shared.log(.system, "已恢复出厂默认设置（clearKeychain=\(clearKeychain)）")
     }
@@ -407,12 +409,12 @@ extension AppDelegate {
                 config = try decodeBackupPayload(data, passphrase: nil)
             }
             let diffs = BackupDiffBuilder.diff(current: buildBackupConfig(), incoming: config)
-            if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+            if let ui = modernUI {
                 ui.openBackupDiffConfirmDialog(
                     sourceLabel: url.lastPathComponent,
                     diffs: diffs,
-                    onConfirm: { [weak self] in
-                        self?.applyBackupConfig(config)
+                    onConfirm: { [weak self] keepLocalDevices in
+                        self?.applyBackupConfig(config, keepLocalDevices: keepLocalDevices)
                         ui.showStatusToast(
                             symbol: "checkmark.circle.fill",
                             isGreen: true,
@@ -455,7 +457,9 @@ extension AppDelegate {
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
         if !allowInteraction {
-            query[String(kSecUseAuthenticationUI)] = kSecUseAuthenticationUIFail
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[String(kSecUseAuthenticationContext)] = context
         }
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
@@ -488,10 +492,15 @@ extension AppDelegate {
     func scheduleWebDAVAutoBackupIfNeeded() {
         guard !suppressAutoBackupScheduling else { return }
         let cfg = webDAVConfig()
-        guard cfg.autoBackupEnabled, !cfg.serverURL.isEmpty else { return }
+        let webdavReady = cfg.autoBackupEnabled && !cfg.serverURL.isEmpty
+        let localSyncReady = isLocalSyncAutoBackupEnabled() && !localSyncBackupFolderPath().isEmpty
+        guard webdavReady || localSyncReady else { return }
         webDAVAutoBackupWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
+            if self.isLocalSyncAutoBackupEnabled() && !self.localSyncBackupFolderPath().isEmpty {
+                self.backupToLocalSyncFolder(silent: true)
+            }
             let latestCfg = self.webDAVConfig()
             guard latestCfg.autoBackupEnabled, !latestCfg.serverURL.isEmpty else { return }
             // Avoid triggering a hidden Keychain UI prompt while the screen is locked.
@@ -511,6 +520,162 @@ extension AppDelegate {
         }
         webDAVAutoBackupWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: work)
+    }
+
+    // MARK: - iCloud Drive / Local Sync Folder Backup
+
+    func defaultICloudDriveDirectory() -> URL? {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return base.appendingPathComponent("BLEUnlock", isDirectory: true)
+    }
+
+    func localSyncBackupFolderPath() -> String {
+        prefs.string(forKey: localSyncBackupFolderPathKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    func setLocalSyncBackupFolderPath(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            prefs.removeObject(forKey: localSyncBackupFolderPathKey)
+        } else {
+            prefs.set(trimmed, forKey: localSyncBackupFolderPathKey)
+        }
+        notifyModernUI()
+    }
+
+    func isLocalSyncAutoBackupEnabled() -> Bool {
+        prefs.bool(forKey: localSyncAutoBackupEnabledKey)
+    }
+
+    func setLocalSyncAutoBackupEnabled(_ enabled: Bool) {
+        prefs.set(enabled, forKey: localSyncAutoBackupEnabledKey)
+        if enabled && localSyncBackupFolderPath().isEmpty, let icloud = defaultICloudDriveDirectory() {
+            setLocalSyncBackupFolderPath(icloud.path)
+        }
+        if enabled {
+            scheduleWebDAVAutoBackupIfNeeded()
+        }
+        notifyModernUI()
+    }
+
+    func chooseLocalSyncBackupFolder() {
+        let panel = NSOpenPanel()
+        panel.title = t("ui_icloud_sync_choose_title")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if !localSyncBackupFolderPath().isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: localSyncBackupFolderPath(), isDirectory: true)
+        } else if let icloud = defaultICloudDriveDirectory() {
+            panel.directoryURL = icloud.deletingLastPathComponent()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setLocalSyncBackupFolderPath(url.path)
+        if isLocalSyncAutoBackupEnabled() {
+            backupToLocalSyncFolder(silent: false)
+        }
+    }
+
+    func backupToLocalSyncFolder(silent: Bool) {
+        var folderPath = localSyncBackupFolderPath()
+        if folderPath.isEmpty, let icloud = defaultICloudDriveDirectory() {
+            folderPath = icloud.path
+            setLocalSyncBackupFolderPath(folderPath)
+        }
+        guard !folderPath.isEmpty else {
+            if !silent { chooseLocalSyncBackupFolder() }
+            return
+        }
+
+        let dirURL = URL(fileURLWithPath: folderPath, isDirectory: true)
+        let fileURL = dirURL.appendingPathComponent("BLEUnlock-config.json")
+        do {
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let cfg = webDAVConfig()
+            let passphrase: String? = cfg.encryptBackup
+                ? fetchBackupEncryptionPassphrase(allowInteraction: !silent && !isScreenLocked())
+                : nil
+            let payload = try encodeBackupPayload(
+                encrypt: cfg.encryptBackup && passphrase != nil,
+                passphrase: passphrase,
+                excludeSensitiveTokens: cfg.excludeSensitiveTokens
+            )
+            try payload.write(to: fileURL, options: .atomic)
+            AppLogger.shared.log(.system, "同步目录备份完成：\(fileURL.lastPathComponent)")
+            if !silent {
+                modernUI?.showStatusToast(
+                    symbol: "icloud.and.arrow.up.fill",
+                    isGreen: true,
+                    title: t("ui_icloud_sync_backup_ok"),
+                    subtitle: dirURL.lastPathComponent
+                )
+            }
+        } catch {
+            AppLogger.shared.log(.system, "同步目录备份失败：\(error.localizedDescription)")
+            if !silent {
+                errorModal(t("ui_export_failed"), info: error.localizedDescription)
+            }
+        }
+    }
+
+    func restoreFromLocalSyncFolder() {
+        let folderPath = localSyncBackupFolderPath()
+        guard !folderPath.isEmpty else {
+            chooseLocalSyncBackupFolder()
+            return
+        }
+        let fileURL = URL(fileURLWithPath: folderPath, isDirectory: true)
+            .appendingPathComponent("BLEUnlock-config.json")
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            errorModal(t("ui_import_failed"), info: t("ui_icloud_sync_file_missing"))
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let config: BLEUnlockBackupConfig
+            if BackupCrypto.isEncryptedEnvelope(data) {
+                if let storedPass = fetchBackupEncryptionPassphrase(),
+                   let decoded = try? decodeBackupPayload(data, passphrase: storedPass) {
+                    config = decoded
+                } else {
+                    guard let entered = promptPassphraseModal(
+                        title: t("ui_backup_decrypt_prompt_title"),
+                        message: t("ui_backup_decrypt_prompt_msg")
+                    ) else { return }
+                    config = try decodeBackupPayload(data, passphrase: entered)
+                }
+            } else {
+                config = try decodeBackupPayload(data, passphrase: nil)
+            }
+            let diffs = BackupDiffBuilder.diff(current: buildBackupConfig(), incoming: config)
+            if let ui = modernUI {
+                ui.openBackupDiffConfirmDialog(
+                    sourceLabel: fileURL.lastPathComponent,
+                    diffs: diffs,
+                    onConfirm: { [weak self] keepLocalDevices in
+                        self?.applyBackupConfig(config, keepLocalDevices: keepLocalDevices)
+                        ui.showStatusToast(
+                            symbol: "checkmark.circle.fill",
+                            isGreen: true,
+                            title: t("ui_import_config_ok"),
+                            subtitle: fileURL.deletingLastPathComponent().lastPathComponent
+                        )
+                    }
+                )
+            } else {
+                applyBackupConfig(config)
+            }
+        } catch {
+            errorModal(t("ui_import_failed"), info: error.localizedDescription)
+        }
     }
 
     private func webDAVKeychainServiceIdentifier() -> String {
@@ -540,7 +705,9 @@ extension AppDelegate {
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
         if !allowInteraction {
-            query[String(kSecUseAuthenticationUI)] = kSecUseAuthenticationUIFail
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[String(kSecUseAuthenticationContext)] = context
         }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -734,8 +901,13 @@ extension AppDelegate {
         }
     }
 
-    func commitWebDAVRestore(backup: BLEUnlockBackupConfig, cleanConfig: WebDAVConfig, fileName: String) -> WebDAVConfig {
-        applyBackupConfig(backup)
+    func commitWebDAVRestore(
+        backup: BLEUnlockBackupConfig,
+        cleanConfig: WebDAVConfig,
+        fileName: String,
+        keepLocalDevices: Bool = false
+    ) -> WebDAVConfig {
+        applyBackupConfig(backup, keepLocalDevices: keepLocalDevices)
         var updated = cleanConfig
         updated.lastSyncAt = Date()
         updated.lastSyncSummary = t("ui_webdav_restore_ok")

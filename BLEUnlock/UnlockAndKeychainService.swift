@@ -1,4 +1,5 @@
 import Cocoa
+import LocalAuthentication
 import Security
 import UserNotifications
 
@@ -38,12 +39,6 @@ extension AppDelegate {
             usleep(15_000)
             CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false)?.post(tap: .cghidEventTap)
         }
-    }
-
-    func sendEscapeKey() {
-        let src = CGEventSource(stateID: .hidSystemState)
-        CGEvent(keyboardEventSource: src, virtualKey: 0x35, keyDown: true)?.post(tap: .cghidEventTap)
-        CGEvent(keyboardEventSource: src, virtualKey: 0x35, keyDown: false)?.post(tap: .cghidEventTap)
     }
 
     /// Harmless input event used to wake the screensaver and nudge the lock
@@ -109,6 +104,10 @@ extension AppDelegate {
         }
         guard ble.unlockRSSI != ble.UNLOCK_DISABLED else { return }
         guard !systemSleep else { return }
+        if SystemContextDetector.isClamshellClosedWithoutExternalDisplay() {
+            AppLogger.shared.log(.lock, "跳过自动解锁：笔记本处于合盖且未连接外接显示器状态", dedupWindow: 30)
+            return
+        }
         guard !displaySleep else {
             AppLogger.shared.log(.lock, "等待显示器唤醒后再执行自动解锁", dedupWindow: 10)
             return
@@ -187,6 +186,10 @@ extension AppDelegate {
         conservativeWakeUnlock: Bool,
         isAdaptiveFallback: Bool
     ) {
+        if passwordUnlockBreaker.isTripped {
+            AppLogger.shared.log(.lock, "密码自动解锁已处于熔断保护状态，已跳过自动输入（手动解锁或更新钥匙串密码后自动恢复）", dedupWindow: 30)
+            return
+        }
         guard let password = fetchPassword(warn: !isAdaptiveFallback) else { return }
         let now = Date().timeIntervalSince1970
         if isAdaptiveFallback {
@@ -232,6 +235,7 @@ extension AppDelegate {
                         self.pendingPasswordUnlockAt = 0
                         self.pendingPasswordUnlockUsedFallback = false
                         AppLogger.shared.log(.lock, "自适应密码回退尝试已结束但屏幕仍处于锁定状态，请检查钥匙串密码或辅助功能权限", dedupWindow: 10)
+                        self.recordPasswordUnlockFailureIfNeeded()
                     }
                 })
             }
@@ -256,6 +260,7 @@ extension AppDelegate {
                     self.pendingPasswordUnlockAt = 0
                     self.pendingPasswordUnlockUsedFallback = false
                     AppLogger.shared.log(.lock, "密码自动解锁尝试已结束但屏幕仍处于锁定状态，请检查钥匙串密码或辅助功能权限", dedupWindow: 10)
+                    self.recordPasswordUnlockFailureIfNeeded()
                 }
             })
         }
@@ -280,6 +285,23 @@ extension AppDelegate {
             watchFallbackTimer = nil
         }
         guard !watchFallbackTriggeredForSession else { return }
+        if shouldFastFallbackAdaptiveUnlock(triggerDevice: device) {
+            watchFallbackTriggeredForSession = true
+            wakeUnlockTimer?.invalidate()
+            wakeUnlockTimer = nil
+            watchFallbackTimer?.invalidate()
+            watchFallbackTimer = nil
+            AppLogger.shared.log(.lock, "自适应快切：触发设备为非 Apple Watch 且已监控的 Apple Watch 未在附近，已跳过等待直接密码解锁")
+            performPasswordUnlock(
+                retryCount: 0,
+                device: device,
+                deviceRSSI: deviceRSSI,
+                recentlyWoke: recentlyWoke(),
+                conservativeWakeUnlock: conservativeWakeUnlockNeeded(),
+                isAdaptiveFallback: true
+            )
+            return
+        }
         if watchUnlockAttempts >= watchUnlockMaxAttempts {
             if unlockMode == .adaptive && watchFallbackTimer == nil {
                 scheduleWatchFallbackCheck(device: device, deviceRSSI: deviceRSSI)
@@ -393,6 +415,64 @@ extension AppDelegate {
                 isAdaptiveFallback: true
             )
         }
+    }
+
+    func isAppleWatchDevice(uuid: UUID) -> Bool {
+        let dev = ble.devices[uuid]
+        let name = effectiveDisplayTitle(for: uuid).lowercased()
+        let model = (dev?.displayModelSubtitle() ?? "").lowercased()
+        return name.contains("watch") || model.contains("watch")
+    }
+
+    func shouldFastFallbackAdaptiveUnlock(triggerDevice: UUID?) -> Bool {
+        let watchUUIDs = ble.monitoredUUIDs.filter { isAppleWatchDevice(uuid: $0) }
+        guard !watchUUIDs.isEmpty else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        let gap = ble.effectiveSampleGap
+        let anyWatchNearby = watchUUIDs.contains { uuid in
+            guard let state = ble.monitoredStates[uuid] else { return false }
+            if state.evidence.isStablyClose(now: now, maxSampleGap: gap) { return true }
+            if state.presence, let rssi = state.lastRSSI, rssi >= ble.unlockRSSI - 6 { return true }
+            return false
+        }
+        let triggerIsWatch = triggerDevice.map { isAppleWatchDevice(uuid: $0) } ?? false
+        return AdaptiveUnlockPolicy.shouldFastFallback(
+            mode: currentProximityUnlockMode(),
+            hasMonitoredWatch: true,
+            isAnyWatchNearby: anyWatchNearby,
+            triggerIsWatch: triggerIsWatch,
+            hasStoredPassword: hasStoredPassword(),
+            circuitBreakerOpen: passwordUnlockBreaker.isTripped
+        )
+    }
+
+    func recordPasswordUnlockFailureIfNeeded() {
+        let tripped = passwordUnlockBreaker.recordFailure()
+        if tripped {
+            AppLogger.shared.log(
+                .lock,
+                "连续 \(passwordUnlockBreaker.consecutiveFailures) 次密码自动解锁未成功，已启动熔断保护（防止触发系统登录锁定）。请检查钥匙串解锁密码是否已变更。"
+            )
+            let content = UNMutableNotificationContent()
+            content.title = "BLEUnlock"
+            content.subtitle = t("ui_password_breaker_title")
+            content.body = t("ui_password_breaker_body")
+            content.sound = .default
+            let req = UNNotificationRequest(
+                identifier: "com.github.Skyearn.BLEUnlock.passwordBreaker",
+                content: content,
+                trigger: nil
+            )
+            UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+            notifyModernUI()
+        }
+    }
+
+    func resetPasswordUnlockBreaker() {
+        guard passwordUnlockBreaker.consecutiveFailures > 0 || passwordUnlockBreaker.isTripped else { return }
+        passwordUnlockBreaker.reset()
+        AppLogger.shared.log(.lock, "已手动解除自动密码解锁熔断保护")
+        notifyModernUI()
     }
 
     func resetWatchUnlockAttempts() {
@@ -540,6 +620,10 @@ extension AppDelegate {
             && (now - lastWatchUnlockTriggerAt) <= 25.0
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
+        if passwordUnlockBreaker.consecutiveFailures > 0 || passwordUnlockBreaker.isTripped {
+            passwordUnlockBreaker.reset()
+            notifyModernUI()
+        }
         cancelUnlockTimers()
         resetWatchUnlockAttempts()
         // The system can unlock before the delayed wake-recovery timer fires.
@@ -630,7 +714,9 @@ extension AppDelegate {
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
         if !allowInteraction {
-            query[String(kSecUseAuthenticationUI)] = kSecUseAuthenticationUIFail
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[String(kSecUseAuthenticationContext)] = context
         }
 
         var item: AnyObject?
@@ -653,18 +739,13 @@ extension AppDelegate {
         return false
     }
 
-    func updatePasswordMenuItem() {
-        let configured = hasStoredPassword()
-        setPasswordMenuItem?.title = configured ? t("set_password_configured") : t("set_password")
-        notifyModernUI()
-    }
-
     func deleteStoredPassword() {
         for service in keychainServiceIdentifiersForLookup() {
             let query = keychainQuery(service: service)
             SecItemDelete(query as CFDictionary)
         }
-        updatePasswordMenuItem()
+        passwordUnlockBreaker.reset()
+        notifyModernUI()
     }
 
     func storePassword(_ password: String) {
@@ -690,7 +771,8 @@ extension AppDelegate {
             errorModal("Failed to store password to Keychain", info: err as String? ?? "Status \(status)")
             return
         }
-        updatePasswordMenuItem()
+        passwordUnlockBreaker.reset()
+        notifyModernUI()
     }
 
     func fetchPassword(warn: Bool = false, allowInteraction: Bool? = nil) -> String? {
@@ -818,41 +900,7 @@ extension AppDelegate {
     }
 
     @objc func askPassword() {
-        if #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
-            ui.openPasswordDialog()
-            return
-        }
-        let alreadySet = hasStoredPassword()
-        let msg = NSAlert()
-        msg.addButton(withTitle: t("ok"))
-        msg.addButton(withTitle: t("cancel"))
-        if alreadySet {
-            msg.addButton(withTitle: t("clear_password"))
-            msg.messageText = t("password_already_set_title")
-            msg.informativeText = t("password_already_set_info")
-        } else {
-            msg.messageText = t("enter_password")
-            msg.informativeText = t("password_info")
-        }
-        msg.window.title = "BLEUnlock"
-
-        let txt = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
-        if alreadySet {
-            txt.placeholderString = t("password_already_set_placeholder")
-        }
-        msg.accessoryView = txt
-        msg.window.initialFirstResponder = txt
-        NSApp.activate(ignoringOtherApps: true)
-        let response = msg.runModal()
-        
-        if response == .alertFirstButtonReturn {
-            let pw = txt.stringValue
-            if !pw.isEmpty {
-                storePassword(pw)
-            }
-        } else if alreadySet && response == .alertThirdButtonReturn {
-            deleteStoredPassword()
-        }
+        modernUI?.openPasswordDialog()
     }
     
 }

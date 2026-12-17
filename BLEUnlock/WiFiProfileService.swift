@@ -66,11 +66,7 @@ extension AppDelegate {
     }
 
     func isLocationAuthorizedForWiFi() -> Bool {
-        if #available(macOS 11.0, *) {
-            let status = CLLocationManager().authorizationStatus
-            return status == .authorizedAlways || status == .authorized
-        }
-        let status = CLLocationManager.authorizationStatus()
+        let status = CLLocationManager().authorizationStatus
         return status == .authorizedAlways || status == .authorized
     }
 
@@ -78,9 +74,7 @@ extension AppDelegate {
         if wifiLocationManager == nil {
             wifiLocationManager = CLLocationManager()
         }
-        if #available(macOS 10.15, *) {
-            wifiLocationManager?.requestWhenInUseAuthorization()
-        }
+        wifiLocationManager?.requestWhenInUseAuthorization()
         wifiLocationManager?.startUpdatingLocation()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.wifiLocationManager?.stopUpdatingLocation()
@@ -265,6 +259,11 @@ extension AppDelegate {
         }
     }
 
+    @objc func onScreenParametersChanged() {
+        evaluateActiveWiFiProfile(showToast: true)
+        notifyModernUI()
+    }
+
     func evaluateActiveWiFiProfile(showToast: Bool = false) {
         let profiles = wifiProfiles()
         if let manualID = manualProfileOverrideID,
@@ -276,6 +275,8 @@ extension AppDelegate {
         }
 
         let currentSSID = currentWiFiSSID() ?? ""
+        let connectedDisplays = SystemContextDetector.connectedDisplayNames()
+        let onACPower = SystemContextDetector.isOnACPower()
         // Clear manual default suppression once user disconnects from or leaves that Wi-Fi
         if let suppressed = suppressedAutoProfileSSID,
            suppressed.caseInsensitiveCompare(currentSSID) != .orderedSame {
@@ -287,7 +288,9 @@ extension AppDelegate {
            suppressed.caseInsensitiveCompare(currentSSID) == .orderedSame {
             matched = nil
         } else {
-            matched = profiles.first { $0.matches(ssid: currentSSID) }
+            matched = profiles.first {
+                $0.matches(ssid: currentSSID, connectedDisplays: connectedDisplays, onACPower: onACPower)
+            }
         }
 
         if let profile = matched {
@@ -337,7 +340,7 @@ extension AppDelegate {
             resumeAutoLock()
         }
         AppLogger.shared.log(.system, "已切换 Wi-Fi 情景模式：\(profile.name)（解锁 \(profile.unlockRSSI) / 锁屏 \(profile.lockRSSI) / 延迟 \(profile.lockDelay)s）")
-        if showToast, #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+        if showToast, let ui = modernUI {
             ui.showStatusToast(
                 symbol: "wifi.circle.fill",
                 isGreen: true,
@@ -371,7 +374,7 @@ extension AppDelegate {
             resumeAutoLock()
         }
         AppLogger.shared.log(.system, "已退出 Wi-Fi 情景模式（\(oldName.isEmpty ? "历史残留" : oldName)），恢复默认配置")
-        if showToast, #available(macOS 12.0, *), let ui = modernUI as? ModernUIController {
+        if showToast, let ui = modernUI {
             ui.showStatusToast(
                 symbol: "wifi.slash",
                 isGreen: false,

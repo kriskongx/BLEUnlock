@@ -5,10 +5,9 @@ import UniformTypeIdentifiers
 
 // MARK: - WebDAV Cloud Backup Window
 
-@available(macOS 12.0, *)
 struct WebDAVBackupView: View {
     weak var appDelegate: AppDelegate?
-    var onPreviewRestore: (String, [BackupDiffItem], @escaping () -> Void) -> Void
+    var onPreviewRestore: (String, [BackupDiffItem], @escaping (Bool) -> Void) -> Void
     var onClose: () -> Void
 
     @State private var serverURL: String
@@ -42,7 +41,7 @@ struct WebDAVBackupView: View {
 
     init(
         appDelegate: AppDelegate?,
-        onPreviewRestore: @escaping (String, [BackupDiffItem], @escaping () -> Void) -> Void,
+        onPreviewRestore: @escaping (String, [BackupDiffItem], @escaping (Bool) -> Void) -> Void,
         onClose: @escaping () -> Void
     ) {
         self.appDelegate = appDelegate
@@ -480,11 +479,12 @@ struct WebDAVBackupView: View {
             switch result {
             case .success(let fetched):
                 let sourceName = fileNameOverride ?? currentDraftConfig.normalizedFileName
-                onPreviewRestore(sourceName, fetched.diffs) {
+                onPreviewRestore(sourceName, fetched.diffs) { keepLocalDevices in
                     if let updated = appDelegate?.commitWebDAVRestore(
                         backup: fetched.backup,
                         cleanConfig: fetched.cleanConfig,
-                        fileName: sourceName
+                        fileName: sourceName,
+                        keepLocalDevices: keepLocalDevices
                     ) {
                         lastSyncAt = updated.lastSyncAt
                         lastSyncSummary = updated.lastSyncSummary
@@ -502,12 +502,13 @@ struct WebDAVBackupView: View {
 
 // MARK: - Backup Restore Diff Preview Dialog
 
-@available(macOS 12.0, *)
 struct BackupDiffConfirmView: View {
     let sourceLabel: String
     let diffs: [BackupDiffItem]
     var onCancel: () -> Void
-    var onConfirm: () -> Void
+    var onConfirm: (Bool) -> Void
+
+    @State private var keepLocalDevices: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -577,13 +578,18 @@ struct BackupDiffConfirmView: View {
                 .frame(maxHeight: 240)
             }
 
+            Toggle(t("ui_backup_keep_local_devices"), isOn: $keepLocalDevices)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+
             HStack {
                 Spacer()
                 Button(t("cancel")) {
                     onCancel()
                 }
                 Button(t("ui_backup_diff_apply_btn")) {
-                    onConfirm()
+                    onConfirm(keepLocalDevices)
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -595,7 +601,6 @@ struct BackupDiffConfirmView: View {
 
 // MARK: - Standalone Activity History Manager Window
 
-@available(macOS 12.0, *)
 struct ActivityHistoryManagerView: View {
     private enum EventFilter: String, CaseIterable, Identifiable {
         case all
@@ -920,7 +925,6 @@ struct ActivityHistoryManagerView: View {
 
 // MARK: - Wi-Fi Context Profiles Manager
 
-@available(macOS 12.0, *)
 struct WiFiProfilesManagerView: View {
     @ObservedObject var store: BLEUnlockUIStore
     @State private var editingProfile: WiFiProfile? = nil
@@ -1039,7 +1043,7 @@ struct WiFiProfilesManagerView: View {
                                 }
 
                                 HStack(spacing: 8) {
-                                    Text("Wi-Fi: " + (profile.ssids.isEmpty ? "-" : profile.ssids.joined(separator: ", ")))
+                                    Text(profileTriggerSummary(profile))
                                         .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
@@ -1143,6 +1147,69 @@ struct WiFiProfilesManagerView: View {
                         }
                     )
                     SettingsRowDivider()
+                    profileRow(label: t("ui_profiles_display_label")) {
+                        let allDisplays: [String] = {
+                            var seen = Set<String>()
+                            var merged: [String] = []
+                            for d in store.connectedDisplayNames + binding.wrappedValue.displayNames {
+                                let k = d.lowercased()
+                                if !d.isEmpty && seen.insert(k).inserted {
+                                    merged.append(d)
+                                }
+                            }
+                            return merged
+                        }()
+                        if allDisplays.isEmpty {
+                            Text(t("ui_profiles_display_none"))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(allDisplays, id: \.self) { disp in
+                                        let selected = binding.wrappedValue.displayNames.contains {
+                                            $0.caseInsensitiveCompare(disp) == .orderedSame
+                                        }
+                                        Button(action: {
+                                            var list = binding.wrappedValue.displayNames
+                                            if let idx = list.firstIndex(where: { $0.caseInsensitiveCompare(disp) == .orderedSame }) {
+                                                list.remove(at: idx)
+                                            } else {
+                                                list.append(disp)
+                                            }
+                                            binding.wrappedValue.displayNames = list
+                                        }) {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "display")
+                                                    .font(.system(size: 9.5))
+                                                Text(disp)
+                                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundColor(selected ? .white : .primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.08)))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingsRowDivider()
+                    profileRow(label: t("ui_profiles_power_label")) {
+                        Picker("", selection: binding.powerRequirement) {
+                            Text(t("ui_profiles_power_any")).tag(ProfilePowerRequirement.any)
+                            Text(t("ui_profiles_power_ac")).tag(ProfilePowerRequirement.acPower)
+                            Text(t("ui_profiles_power_battery")).tag(ProfilePowerRequirement.battery)
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                        Spacer()
+                    }
+                    SettingsRowDivider()
                     profileRow(label: t("unlock_rssi")) {
                         HStack {
                             Slider(value: Binding(
@@ -1241,6 +1308,25 @@ struct WiFiProfilesManagerView: View {
                 }
             }
         }
+    }
+
+    private func profileTriggerSummary(_ profile: WiFiProfile) -> String {
+        var parts: [String] = []
+        if !profile.ssids.isEmpty {
+            parts.append("Wi-Fi: " + profile.ssids.joined(separator: ", "))
+        }
+        if !profile.displayNames.isEmpty {
+            parts.append("\(t("ui_profiles_display_label")): " + profile.displayNames.joined(separator: ", "))
+        }
+        switch profile.powerRequirement {
+        case .acPower:
+            parts.append(t("ui_profiles_power_ac"))
+        case .battery:
+            parts.append(t("ui_profiles_power_battery"))
+        case .any:
+            break
+        }
+        return parts.isEmpty ? "Wi-Fi: -" : parts.joined(separator: " · ")
     }
 
     private func profileRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {

@@ -691,6 +691,109 @@ struct FeatureTests {
         )
         expect(mismatched == nil, "Mismatched bundle identifier must fail validation")
 
+        // 31. Adaptive fast-path & password unlock failure circuit breaker
+        expect(AdaptiveUnlockPolicy.shouldFastFallback(
+            mode: .adaptive, hasMonitoredWatch: true, isAnyWatchNearby: false,
+            triggerIsWatch: false, hasStoredPassword: true, circuitBreakerOpen: false
+        ), "Non-Watch unlock while monitored Watch is absent should skip Watch wait")
+        expect(!AdaptiveUnlockPolicy.shouldFastFallback(
+            mode: .adaptive, hasMonitoredWatch: true, isAnyWatchNearby: true,
+            triggerIsWatch: false, hasStoredPassword: true, circuitBreakerOpen: false
+        ), "When Watch is nearby, Adaptive mode must wait for Watch first")
+        expect(!AdaptiveUnlockPolicy.shouldFastFallback(
+            mode: .adaptive, hasMonitoredWatch: true, isAnyWatchNearby: false,
+            triggerIsWatch: false, hasStoredPassword: true, circuitBreakerOpen: true
+        ), "Tripped password circuit breaker must block adaptive fast-fallback")
+
+        var breaker = PasswordUnlockCircuitBreaker(maxConsecutiveFailures: 2)
+        expect(!breaker.isTripped && breaker.consecutiveFailures == 0, "Fresh circuit breaker starts closed")
+        expect(!breaker.recordFailure() && !breaker.isTripped, "First failure must not trip 2-failure breaker")
+        expect(breaker.recordFailure() && breaker.isTripped, "Second consecutive failure must trip breaker")
+        expect(!breaker.recordFailure() && breaker.isTripped, "Already-tripped breaker stays open without re-tripping")
+        breaker.reset()
+        expect(!breaker.isTripped && breaker.consecutiveFailures == 0, "Breaker reset clears state")
+
+        // 32. Chart event markers & multi-device per-device offset calibration
+        let chartNowDate = Date()
+        let chartNowUptime: TimeInterval = 5000
+        let chartEvents: [ActivityEvent] = [
+            ActivityEvent(date: chartNowDate.addingTimeInterval(-30), kind: .unlocked, deviceName: "iPhone", rssi: -52),
+            ActivityEvent(date: chartNowDate.addingTimeInterval(-120), kind: .lockedAway, deviceName: "Watch", rssi: -84),
+            ActivityEvent(date: chartNowDate.addingTimeInterval(-600), kind: .lockedSignalLost, deviceName: "Watch", rssi: -88),
+            ActivityEvent(date: chartNowDate.addingTimeInterval(-45), kind: .scriptExecuted, deviceName: nil, detail: "test.sh"),
+        ]
+        let markers5m = RSSIChartEventMarker.markers(from: chartEvents, nowDate: chartNowDate, nowUptime: chartNowUptime, windowSeconds: 300)
+        expect(markers5m.count == 2, "5-minute window should include 2 proximity events and exclude scriptRan and 10m-old event")
+        expect(markers5m.first?.kind == .lockedAway && markers5m.last?.kind == .unlocked, "Event markers must be sorted oldest-to-newest")
+
+        let airpodsOffset = DistanceCalibrationCalculator.recommendedDeviceOffset(
+            nearMedian: -66, farMedian: -86, currentOffset: 0, globalUnlockRSSI: -60, globalLockRSSI: -80
+        )
+        expect(airpodsOffset == 6, "Weak AirPods (-76 mid vs -70 global mid) should recommend +6 dBm offset")
+        let clampedOffset = DistanceCalibrationCalculator.recommendedDeviceOffset(
+            nearMedian: -90, farMedian: -100, currentOffset: 0, globalUnlockRSSI: -50, globalLockRSSI: -70
+        )
+        expect(clampedOffset == 20, "Recommended device offset must clamp to +20 dBm max")
+
+        // 33. Diagnostic text redaction & update codesign identity comparison
+        let rawDiag = "curl https://admin:s3cr3t@nas.local/dav?token=abcd1234&chat_id=99999 /Users/alice/scripts/run.sh bot123456:ABCDEF1234567890 Authorization: Bearer xyz987"
+        let redactedDiag = DiagnosticTextRedactor.redact(rawDiag, username: "alice")
+        expect(!redactedDiag.contains("s3cr3t") && !redactedDiag.contains("abcd1234") && !redactedDiag.contains("99999"),
+               "Redactor must mask credentials and sensitive query params")
+        expect(!redactedDiag.contains("ABCDEF1234567890") && !redactedDiag.contains("xyz987") && !redactedDiag.contains("/Users/alice/"),
+               "Redactor must mask bot tokens, Bearer tokens, and local username paths")
+
+        let devID1 = AppUpdateInstaller.parseCodeSignIdentity(from: """
+        Identifier=com.github.Skyearn.BLEUnlock
+        Authority=Apple Development: dev@example.com (TEAM123)
+        TeamIdentifier=H33R6F788H
+        """)
+        let devID2 = AppUpdateInstaller.parseCodeSignIdentity(from: """
+        Identifier=com.github.Skyearn.BLEUnlock
+        Authority=Developer ID Application: dev@example.com
+        TeamIdentifier=H33R6F788H
+        """)
+        let adhocID = AppUpdateInstaller.parseCodeSignIdentity(from: "Signature=adhoc\nTeamIdentifier=not set")
+        let unsignedID = AppUpdateInstaller.parseCodeSignIdentity(from: "BLEUnlock.app: code object is not signed at all")
+        expect(!AppUpdateInstaller.signatureChangesRequirePermissionReapproval(current: devID1, candidate: devID2),
+               "Same TeamIdentifier should not trigger signature change warning")
+        expect(AppUpdateInstaller.signatureChangesRequirePermissionReapproval(current: devID1, candidate: adhocID),
+               "Signed -> Ad-hoc must trigger signature change warning")
+        expect(AppUpdateInstaller.signatureChangesRequirePermissionReapproval(current: devID1, candidate: unsignedID),
+               "Signed -> Unsigned must trigger signature change warning")
+
+        // 34. Display & Power Context Profiles + backward-compatible JSON decode
+        let legacyProfileJSON = """
+        {"id":"11111111-1111-1111-1111-111111111111","name":"LegacyOffice","enabled":true,"ssids":["CorpWiFi"],"unlockRSSI":-55,"lockRSSI":-75,"lockDelay":5,"pauseAutoLock":false,"intrudedOnlyWhenAway":true}
+        """.data(using: .utf8)!
+        let decodedLegacyProfile = try? JSONDecoder().decode(WiFiProfile.self, from: legacyProfileJSON)
+        expect(decodedLegacyProfile != nil && decodedLegacyProfile!.displayNames.isEmpty && decodedLegacyProfile!.powerRequirement == .any,
+               "Legacy WiFiProfile JSON without displayNames/powerRequirement must decode cleanly")
+
+        let deskProfile = WiFiProfile(
+            name: "DeskMonitor",
+            ssids: [],
+            displayNames: ["LG UltraFine", "Studio Display"],
+            powerRequirement: .acPower,
+            unlockRSSI: -60,
+            lockRSSI: -80,
+            lockDelay: 5
+        )
+        expect(deskProfile.matches(ssid: "", connectedDisplays: ["Built-in Retina Display", "Studio Display"], onACPower: true),
+               "Display + AC profile should match even without Wi-Fi SSID")
+        expect(!deskProfile.matches(ssid: "", connectedDisplays: ["Studio Display"], onACPower: false),
+               "AC-only profile must not match on battery power")
+        expect(!deskProfile.matches(ssid: "", connectedDisplays: ["Built-in Retina Display"], onACPower: true),
+               "Display profile must not match when external monitor is disconnected")
+
+        // 35. Clamshell unlock guard policy
+        expect(ClamshellUnlockGuard.shouldSkipUnlock(clamshellClosed: true, hasExternalDisplay: false),
+               "Closed laptop lid with no external monitor must skip proximity unlock")
+        expect(!ClamshellUnlockGuard.shouldSkipUnlock(clamshellClosed: true, hasExternalDisplay: true),
+               "Closed laptop lid docked to an external display must still allow unlock")
+        expect(!ClamshellUnlockGuard.shouldSkipUnlock(clamshellClosed: false, hasExternalDisplay: false),
+               "Open laptop lid must allow unlock normally")
+
         print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, updater, and calibration checks")
     }
 }

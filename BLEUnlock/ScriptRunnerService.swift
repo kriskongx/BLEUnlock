@@ -262,19 +262,6 @@ extension AppDelegate {
         notifyModernUI()
     }
 
-    func resolvedExecutableScriptURLs() -> [URL] {
-        let items = customScripts()
-        if !items.isEmpty {
-            return items
-                .filter { $0.enabled }
-                .map { URL(fileURLWithPath: ($0.path as NSString).expandingTildeInPath) }
-        }
-        if let legacy = defaultLegacyScriptURL() {
-            return [legacy]
-        }
-        return []
-    }
-
     func launchTrackedScript(
         url: URL,
         scriptId: UUID?,

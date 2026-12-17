@@ -306,12 +306,7 @@ final class HotKeyManager {
         // Global monitor acts as a resilient backup if Carbon hotkey delivery is blocked by an
         // exclusive conflict or OS quirk. Only installed when permission is already granted so
         // it never triggers an unexpected Input Monitoring prompt.
-        let canMonitorGlobally: Bool
-        if #available(macOS 10.15, *) {
-            canMonitorGlobally = AXIsProcessTrusted() || CGPreflightListenEventAccess()
-        } else {
-            canMonitorGlobally = AXIsProcessTrusted()
-        }
+        let canMonitorGlobally = AXIsProcessTrusted() || CGPreflightListenEventAccess()
         if canMonitorGlobally {
             globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self = self, let action = self.matchingAction(for: event) else { return }

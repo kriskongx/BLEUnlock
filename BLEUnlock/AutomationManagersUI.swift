@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Standalone Custom Scripts Manager Window
 
-@available(macOS 12.0, *)
 struct CustomScriptsManagerView: View {
     private enum ManagerTab: Hashable {
         case scripts
@@ -867,7 +866,6 @@ struct CustomScriptsManagerView: View {
 
 // MARK: - Standalone Event Push Notifications Manager Window
 
-@available(macOS 12.0, *)
 struct EventNotificationsManagerView: View {
     private enum NotifTab: Hashable {
         case channels
