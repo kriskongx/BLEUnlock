@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.18.0] - 2026-12-17
+
+### Added
+
+- **In-App DMG Update Installer & Redesigned About Dialog**: Streamlined translucent About window with a clickable version pill for inline update checks, paired with a native SwiftUI updater that downloads release DMGs, verifies SHA-256 checksums, detects `codesign` identity changes (warning when Accessibility or Keychain re-authorization may be needed), installs, and relaunches automatically.
+- **Native macOS 13+ AppIntents & Shortcuts Integration**: Expose BLEUnlock actions (lock now, pause/resume auto-lock, toggle passive mode, switch context profile) natively to Apple Shortcuts and Spotlight with bundled `Metadata.appintents`.
+- **First-Launch Onboarding Wizard & Popover Status Explainer**: Add a 3-step onboarding wizard (permissions, device selection, unlock mode & calibration) plus a live top status banner in the menu bar popover showing password circuit-breaker recovery, active lock-guard blockers, or recent unlock/lock activity.
+- **Adaptive Unlock Fast-Path, Password Circuit Breaker & Clamshell Guard**: Skip waiting for Apple Watch when no monitored Watch is nearby, pause repeated failed password unlock attempts with a one-click manual reset, and skip automatic unlock when the MacBook lid is closed with no external display connected.
+- **Expanded Context Profiles, Local/iCloud Folder Sync & Restore Safety**: Trigger context profiles by external display names and AC/battery power state (switching immediately on display or power changes), support automatic backup/restore to iCloud Drive or any local synced folder, and add a **Keep local Bluetooth devices** option in the pre-restore diff preview.
+- **RSSI Chart Event Markers, Per-Device Offset Calibration & Redacted Diagnostic Bundles**: Display vertical unlock/lock/cancel/external-unlock event markers on the live RSSI chart, allow applying calibration results directly as a per-device RSSI offset, and export redacted `.zip` diagnostic bundles asynchronously.
+
+### Fixed
+
+- **BLE UUID Rotation & All-Away Signal-Loss Locking**: Synchronize `MonitoredDeviceState.uuid` when a peripheral rotates its Bluetooth UUID, and ensure multi-device "All devices" signal-loss polling reliably locks once every monitored device drops out.
+- **UI Copy & Localization Completeness**: Clarify Passive Mode descriptions, fix mismatched localization keys in the onboarding wizard, RSSI chart markers, and popover status banner, and remove internal disk storage paths (`runtime.log`, `IntruderSnapshots`) from user-facing captions.
+
+### Changed
+
+- **macOS 12.0+ Modernization & Full Dead-Code Cleanup**: Raised `MACOSX_DEPLOYMENT_TARGET` to `12.0`, removed all `< macOS 12` compatibility code (`@available(macOS 12.0, *)`, `AboutBox.xib`, `NSUserNotification`, unused `MediaRemote.framework`, legacy `NSMenu` code, and 6 incomplete locales), unified 19 SwiftUI dialog builders through `ModernUIController.presentHostedWindow(...)`, replaced hand-rolled MD5 with `CryptoKit.Insecure.MD5`, and eliminated all unused helper methods.
+- **Modularized Architecture**: Extracted 17 focused service and view files (`AppLogger`, `AppShortcutsIntents`, `BLEAdvertisementParser`, `BLEDevice`, `BLEUnlockUIStore`, `BackupCrypto`, `CountdownAndToastHUD`, `DevicePreferencesStore`, `DiagnosticLogView`, `EventNotificationClient`, `LockGuardService`, `MediaPlaybackService`, `MenuBarIconRenderer`, `OnboardingWizardView`, `SystemHardwareDetectors`, `URLSchemeRouter`, `WebDAVClient`).
+- **Build, CI & Test Automation**: Publish `.dmg.sha256` alongside GitHub releases, clean `build/` automatically after `./build.sh -i`, run `./build.sh --test` in CI, and expand verification to 284 unit tests plus strict localization auditing (710 English & Simplified Chinese keys: 0 missing, 0 undefined, 0 unreferenced) with zero compiler warnings.
+
 ## [1.17.0] - 2026-12-10
 
 ### Added
@@ -60,6 +82,7 @@ Based on the upstream [Skyearn/BLEUnlock v1.14.6 release].
 - In-app update checks and release links now point to `kriskongx/BLEUnlock`.
 - Local version detection ignores Git tags that do not represent versions.
 
+[1.18.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.18.0
 [1.17.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.17.0
 [1.16.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.16.0
 [1.15.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.15.0
