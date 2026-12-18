@@ -262,8 +262,27 @@ enum BackupDiffBuilder {
         compare(catBeh, loc("ui_unlock_mode_title", "Unlock Mode"),
                 unlockModeLabel(wakeNoUnlock: current.wakeWithoutUnlocking, watch: current.triggerWatchUnlock, adaptive: current.adaptiveUnlockFallback),
                 unlockModeLabel(wakeNoUnlock: incoming.wakeWithoutUnlocking, watch: incoming.triggerWatchUnlock, adaptive: incoming.adaptiveUnlockFallback))
+        let curIdleVal = current.preventLockWhileActive ? "\(current.userActivityGraceSeconds ?? UserActivityIdleGuard.defaultGraceSeconds)s" : offText
+        let newIdleVal = incoming.preventLockWhileActive ? "\(incoming.userActivityGraceSeconds ?? UserActivityIdleGuard.defaultGraceSeconds)s" : offText
+        compare(catBeh, loc("prevent_lock_while_active", "Prevent Locking While Mac Is in Use"), curIdleVal, newIdleVal)
         compare(catBeh, loc("ui_trusted_wifi_section", "Trusted Wi-Fi"),
                 "\(current.trustedWiFiSSIDs.count)", "\(incoming.trustedWiFiSSIDs.count)")
+        let curAudioCount = current.trustedAudioDevices?.count ?? 0
+        let newAudioCount = incoming.trustedAudioDevices?.count ?? 0
+        let curAudioOn = current.trustedAudioGuardEnabled ?? (curAudioCount > 0)
+        let newAudioOn = incoming.trustedAudioGuardEnabled ?? (newAudioCount > 0)
+        if curAudioOn != newAudioOn || curAudioCount != newAudioCount {
+            compare(catBeh, loc("ui_trusted_audio_title", "Trusted Audio / Peripheral Guard"),
+                    "\(curAudioOn ? onText : offText) (\(curAudioCount))",
+                    "\(newAudioOn ? onText : offText) (\(newAudioCount))")
+        }
+        if current.pauseNowPlaying != incoming.pauseNowPlaying || current.enabledMediaApps != incoming.enabledMediaApps {
+            let curMedia = current.enabledMediaApps.map { " (\($0.count))" } ?? ""
+            let newMedia = incoming.enabledMediaApps.map { " (\($0.count))" } ?? ""
+            compare(catBeh, loc("pause_now_playing", "Pause \"Now Playing\""),
+                    "\(current.pauseNowPlaying ? onText : offText)\(curMedia)",
+                    "\(incoming.pauseNowPlaying ? onText : offText)\(newMedia)")
+        }
         compare(catBeh, loc("ui_schedule_row_title", "Active Schedule"),
                 current.autoLockSchedule.enabled ? current.autoLockSchedule.formattedRange : offText,
                 incoming.autoLockSchedule.enabled ? incoming.autoLockSchedule.formattedRange : offText)
@@ -302,6 +321,16 @@ enum BackupDiffBuilder {
             compare(catBeh, loc("ui_power_unplug_alert_toggle", "Away Power-Unplug Alert"),
                     (current.powerUnplugAlertEnabled ?? false) ? onText : offText,
                     (incoming.powerUnplugAlertEnabled ?? false) ? onText : offText)
+        }
+        if (current.antiTamperPlayAlarmSound ?? false) != (incoming.antiTamperPlayAlarmSound ?? false) {
+            compare(catBeh, loc("ui_antitamper_alarm_toggle", "Play Alarm Sound on Tamper"),
+                    (current.antiTamperPlayAlarmSound ?? false) ? onText : offText,
+                    (incoming.antiTamperPlayAlarmSound ?? false) ? onText : offText)
+        }
+        if (current.antiTamperRelockOnIntruder ?? false) != (incoming.antiTamperRelockOnIntruder ?? false) {
+            compare(catBeh, loc("ui_antitamper_relock_toggle", "Auto-Relock on Intruder Unlock"),
+                    (current.antiTamperRelockOnIntruder ?? false) ? onText : offText,
+                    (incoming.antiTamperRelockOnIntruder ?? false) ? onText : offText)
         }
 
         compare(catShort, loc("ui_global_shortcuts", "Global Hotkeys"), "\(current.shortcutsData.count)", "\(incoming.shortcutsData.count)")

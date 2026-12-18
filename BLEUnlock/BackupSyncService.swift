@@ -33,9 +33,12 @@ extension AppDelegate {
             thresholdRSSI: ble.thresholdRSSI,
             passiveMode: prefs.bool(forKey: "passiveMode"),
             preventLockWhileActive: prefs.bool(forKey: "preventLockWhileActive"),
+            userActivityGraceSeconds: userActivityGraceSeconds(),
             preventLockDuringPresentation: prefs.bool(forKey: preventLockDuringPresentationKey),
             ignoredAssertionProcesses: ignoredAssertionProcesses(),
             preventLockDuringCall: isPreventLockDuringCallEnabled(),
+            trustedAudioGuardEnabled: isTrustedAudioGuardEnabled(),
+            trustedAudioDevices: trustedAudioDevices(),
             showPreLockCountdown: isPreLockCountdownEnabled(),
             preLockCountdownSeconds: preLockCountdownSeconds(),
             preLockSnoozeSeconds: preLockSnoozeSeconds(),
@@ -46,6 +49,7 @@ extension AppDelegate {
             adaptiveUnlockFallback: prefs.bool(forKey: adaptiveUnlockFallbackKey),
             adaptiveWatchFallbackSeconds: adaptiveWatchFallbackSeconds(),
             pauseNowPlaying: prefs.bool(forKey: "pauseItunes"),
+            enabledMediaApps: ManagedMediaApp.allCases.filter { enabledMediaApps().contains($0) }.map(\.rawValue),
             muteAudioOnLock: isMuteAudioOnLockEnabled(),
             useScreensaver: prefs.bool(forKey: "screensaver"),
             sleepDisplay: prefs.bool(forKey: "sleepDisplay"),
@@ -63,6 +67,8 @@ extension AppDelegate {
             appLockGuardRulesData: try? JSONEncoder().encode(appLockGuardRules()),
             intruderSnapshotEnabled: isIntruderSnapshotEnabled(),
             intruderSnapshotSendToNotifications: isIntruderSnapshotSendToNotificationsEnabled(),
+            antiTamperPlayAlarmSound: isAntiTamperPlayAlarmSoundEnabled(),
+            antiTamperRelockOnIntruder: isAntiTamperRelockOnIntruderEnabled(),
             powerUnplugAlertEnabled: isPowerUnplugAlertEnabled(),
             externalStatusExportEnabled: isExternalStatusExportEnabled(),
             sanitizedSensitiveTokens: excludeSensitiveTokens,
@@ -100,10 +106,20 @@ extension AppDelegate {
         setPassiveModeValue(cfg.passiveMode)
 
         setPreventLockWhileActiveValue(cfg.preventLockWhileActive)
+        if let grace = cfg.userActivityGraceSeconds {
+            setUserActivityGraceSeconds(grace)
+        }
         setPreventLockDuringPresentation(cfg.preventLockDuringPresentation)
         ignoredAssertionProcessesCache = cfg.ignoredAssertionProcesses
         prefs.set(cfg.ignoredAssertionProcesses, forKey: ignoredAssertionProcessesKey)
         setPreventLockDuringCall(cfg.preventLockDuringCall)
+        if let audioList = cfg.trustedAudioDevices {
+            trustedAudioDevicesCache = audioList
+            prefs.set(audioList, forKey: trustedAudioDevicesKey)
+        }
+        if let audioEnabled = cfg.trustedAudioGuardEnabled {
+            setTrustedAudioGuardEnabled(audioEnabled)
+        }
         setPreLockCountdownEnabled(cfg.showPreLockCountdown)
         setPreLockCountdownSeconds(cfg.preLockCountdownSeconds)
         setPreLockSnoozeSeconds(cfg.preLockSnoozeSeconds)
@@ -116,6 +132,9 @@ extension AppDelegate {
             setAdaptiveWatchFallbackSeconds(fallbackSec)
         }
         setPauseNowPlayingValue(cfg.pauseNowPlaying)
+        if let mediaRaw = cfg.enabledMediaApps {
+            setEnabledMediaApps(Set(mediaRaw.compactMap { ManagedMediaApp(rawValue: $0) }))
+        }
         setMuteAudioOnLock(cfg.muteAudioOnLock)
         setUseScreensaverValue(cfg.useScreensaver)
         setSleepDisplayValue(cfg.sleepDisplay)
@@ -162,6 +181,12 @@ extension AppDelegate {
         if let snapPush = cfg.intruderSnapshotSendToNotifications {
             setIntruderSnapshotSendToNotificationsEnabled(snapPush)
         }
+        if let alarm = cfg.antiTamperPlayAlarmSound {
+            setAntiTamperPlayAlarmSound(alarm)
+        }
+        if let relock = cfg.antiTamperRelockOnIntruder {
+            setAntiTamperRelockOnIntruder(relock)
+        }
         if let unplug = cfg.powerUnplugAlertEnabled {
             setPowerUnplugAlertEnabled(unplug)
         }
@@ -198,6 +223,8 @@ extension AppDelegate {
                 hotKeyManager.setCombo(nil, for: action)
             }
         }
+        prefs.removeObject(forKey: prePresetSnapshotKey)
+        falseLockAdvisor.reset()
         ble.recheckProximityAfterThresholdChange()
         updateStatusBarAppearance()
         notifyModernUI()
@@ -234,6 +261,11 @@ extension AppDelegate {
         deviceRSSIOffsetsCache = nil
         deviceRolesCache = nil
         ignoredAssertionProcessesCache = nil
+        trustedAudioDevicesCache = nil
+        enabledMediaAppsCache = nil
+        falseLockAdvisor.reset()
+        lastAutoLockAt = 0
+        lastAutoLockRSSI = nil
         autoLockScheduleCache = nil
         trustedWiFiCache = nil
         customScriptsCache = nil

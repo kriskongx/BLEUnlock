@@ -4,6 +4,14 @@ import CoreImage
 import IOKit.ps
 import UniformTypeIdentifiers
 
+struct IntruderSnapshotFile: Identifiable, Equatable {
+    var id: String { url.path }
+    let url: URL
+    let fileName: String
+    let createdAt: Date
+    let sizeBytes: Int
+}
+
 // MARK: - Intruder Silent Camera Snapshot Capturer
 
 enum IntruderSnapshotError: LocalizedError {
@@ -381,6 +389,85 @@ extension AppDelegate {
         notifyModernUI()
     }
 
+    func isAntiTamperPlayAlarmSoundEnabled() -> Bool {
+        prefs.bool(forKey: antiTamperPlayAlarmSoundKey)
+    }
+
+    func setAntiTamperPlayAlarmSound(_ enabled: Bool) {
+        prefs.set(enabled, forKey: antiTamperPlayAlarmSoundKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func isAntiTamperRelockOnIntruderEnabled() -> Bool {
+        prefs.bool(forKey: antiTamperRelockOnIntruderKey)
+    }
+
+    func setAntiTamperRelockOnIntruder(_ enabled: Bool) {
+        prefs.set(enabled, forKey: antiTamperRelockOnIntruderKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func playAntiTamperAlarmSound() {
+        let soundName = NSSound.Name("Sosumi")
+        for idx in 0..<3 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(idx) * 0.45) {
+                if let sound = NSSound(named: soundName) {
+                    sound.volume = 1.0
+                    sound.play()
+                } else {
+                    NSSound.beep()
+                }
+            }
+        }
+    }
+
+    func handleAntiTamperIntruderEscalation(deviceNearby: Bool) {
+        if isAntiTamperPlayAlarmSoundEnabled() {
+            playAntiTamperAlarmSound()
+            AppLogger.shared.log(.lock, "防篡改告警：检测到非蓝牙解锁，已播放警示提示音")
+        }
+        if isAntiTamperRelockOnIntruderEnabled() && !deviceNearby {
+            AppLogger.shared.log(.lock, "防篡改响应：监控设备不在附近，2 秒后将自动二次锁屏")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self = self else { return }
+                guard !self.isScreenLocked(), !self.ble.hasNearbyMonitoredDevice() else { return }
+                AppLogger.shared.log(.lock, "防篡改响应：执行二次锁屏")
+                self.lockOrSaveScreen()
+            }
+        }
+    }
+
+    func listIntruderSnapshots() -> [IntruderSnapshotFile] {
+        guard let dir = intruderSnapshotsDirectoryURL(),
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+        return items
+            .filter { $0.pathExtension.lowercased() == "jpg" }
+            .compactMap { url -> IntruderSnapshotFile? in
+                let vals = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+                return IntruderSnapshotFile(
+                    url: url,
+                    fileName: url.lastPathComponent,
+                    createdAt: vals?.creationDate ?? Date.distantPast,
+                    sizeBytes: vals?.fileSize ?? 0
+                )
+            }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func deleteIntruderSnapshot(url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        intruderSnapshotCountCache = nil
+        notifyModernUI()
+    }
+
     func intruderSnapshotsDirectoryURL() -> URL? {
         guard let dir = appSupportDirectoryURL()?.appendingPathComponent("IntruderSnapshots", isDirectory: true) else {
             return nil
@@ -560,6 +647,9 @@ extension AppDelegate {
         }
         let host = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         AppLogger.shared.log(.lock, "离座断电告警：锁屏且蓝牙设备不在附近时外部电源被拔出（\(host)）")
+        if isAntiTamperPlayAlarmSoundEnabled() {
+            playAntiTamperAlarmSound()
+        }
         recordActivity(.powerUnplugged, detail: host)
         runScript("power_unplugged")
     }
@@ -615,6 +705,8 @@ extension AppDelegate {
             guardReason = "outside_schedule"
         } else if trustedSSID != nil {
             guardReason = "trusted_wifi"
+        } else if let audioDev = activeTrustedAudioDeviceName() {
+            guardReason = "trusted_audio:\(audioDev)"
         } else if let appRule = activeAppLockGuardRule() {
             guardReason = "app_guard:\(appRule.appName)"
         } else if includeExpensiveChecks {

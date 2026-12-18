@@ -217,7 +217,14 @@ extension AppDelegate {
     }
 
     func updateWiFiProfileMonitorTimer() {
-        let needsTimer = wifiProfiles().contains(where: { $0.enabled && !$0.ssids.isEmpty })
+        let needsTimer = wifiProfiles().contains(where: { profile in
+            guard profile.enabled else { return false }
+            return !profile.ssids.isEmpty
+                || !profile.displayNames.isEmpty
+                || !profile.audioDeviceNames.isEmpty
+                || profile.powerRequirement != .any
+                || profile.schedule?.enabled == true
+        })
         if needsTimer {
             if wifiProfileTimer == nil {
                 wifiProfileTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
@@ -253,9 +260,10 @@ extension AppDelegate {
             return
         }
         if let match = wifiProfiles().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            let isNewSwitch = activeWiFiProfileID != match.id
             suppressedAutoProfileSSID = nil
             manualProfileOverrideID = match.id
-            applyWiFiProfile(match, showToast: true)
+            applyWiFiProfile(match, showToast: true, triggerOnEnterScript: isNewSwitch)
         }
     }
 
@@ -268,15 +276,18 @@ extension AppDelegate {
         let profiles = wifiProfiles()
         if let manualID = manualProfileOverrideID,
            let manual = profiles.first(where: { $0.id == manualID }) {
-            if activeWiFiProfileID != manual.id || activeWiFiProfileSnapshot != manual {
-                applyWiFiProfile(manual, showToast: activeWiFiProfileID != manual.id && showToast)
+            let isNewSwitch = activeWiFiProfileID != manual.id
+            if isNewSwitch || activeWiFiProfileSnapshot != manual {
+                applyWiFiProfile(manual, showToast: isNewSwitch && showToast, triggerOnEnterScript: isNewSwitch)
             }
             return
         }
 
         let currentSSID = currentWiFiSSID() ?? ""
         let connectedDisplays = SystemContextDetector.connectedDisplayNames()
+        let connectedAudioDevices = SystemContextDetector.connectedAudioOutputDeviceNames()
         let onACPower = SystemContextDetector.isOnACPower()
+        let nowDate = Date()
         // Clear manual default suppression once user disconnects from or leaves that Wi-Fi
         if let suppressed = suppressedAutoProfileSSID,
            suppressed.caseInsensitiveCompare(currentSSID) != .orderedSame {
@@ -289,21 +300,27 @@ extension AppDelegate {
             matched = nil
         } else {
             matched = profiles.first {
-                $0.matches(ssid: currentSSID, connectedDisplays: connectedDisplays, onACPower: onACPower)
+                $0.matches(
+                    ssid: currentSSID,
+                    connectedDisplays: connectedDisplays,
+                    connectedAudioDevices: connectedAudioDevices,
+                    onACPower: onACPower,
+                    date: nowDate
+                )
             }
         }
 
         if let profile = matched {
             let isNewSwitch = activeWiFiProfileID != profile.id
             if isNewSwitch || activeWiFiProfileSnapshot != profile {
-                applyWiFiProfile(profile, showToast: isNewSwitch && showToast)
+                applyWiFiProfile(profile, showToast: isNewSwitch && showToast, triggerOnEnterScript: isNewSwitch)
             }
         } else if activeWiFiProfileID != nil || loadBaseProfileSnapshot() != nil {
             restoreBaseProfile(showToast: activeWiFiProfileID != nil && showToast)
         }
     }
 
-    private func applyWiFiProfile(_ profile: WiFiProfile, showToast: Bool) {
+    private func applyWiFiProfile(_ profile: WiFiProfile, showToast: Bool, triggerOnEnterScript: Bool = false) {
         if activeWiFiProfileID == nil && loadBaseProfileSnapshot() == nil {
             let snap = BaseProfileSnapshot(
                 unlockRSSI: ble.unlockRSSI,
@@ -339,7 +356,12 @@ extension AppDelegate {
             autoLockPausedByWiFiProfile = false
             resumeAutoLock()
         }
-        AppLogger.shared.log(.system, "已切换 Wi-Fi 情景模式：\(profile.name)（解锁 \(profile.unlockRSSI) / 锁屏 \(profile.lockRSSI) / 延迟 \(profile.lockDelay)s）")
+        AppLogger.shared.log(.system, "已切换情景模式：\(profile.name)（解锁 \(profile.unlockRSSI) / 锁屏 \(profile.lockRSSI) / 延迟 \(profile.lockDelay)s）")
+        if triggerOnEnterScript, let scriptID = profile.onEnterScriptID,
+           let script = customScripts().first(where: { $0.id == scriptID }) {
+            AppLogger.shared.log(.system, "情景模式「\(profile.name)」触发联动脚本：\(script.displayName)")
+            _ = testCustomScript(at: script.path, id: script.id)
+        }
         if showToast, let ui = modernUI {
             ui.showStatusToast(
                 symbol: "wifi.circle.fill",

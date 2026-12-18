@@ -336,36 +336,70 @@ enum AppNotificationKind: String {
     case update
 }
 
-enum ManagedMediaApp: String, CaseIterable, Hashable {
+enum ManagedMediaApp: String, CaseIterable, Hashable, Identifiable, Codable {
     case music
+    case tv
     case quickTimePlayer
     case spotify
+    case vlc
     case safari
+    case chrome
+    case arc
+    case edge
+    case brave
+
+    var id: String { rawValue }
+
+    static let defaultEnabled: Set<ManagedMediaApp> = [.music, .quickTimePlayer, .spotify, .safari]
 
     var bundleIdentifier: String {
         switch self {
-        case .music:
-            return "com.apple.Music"
-        case .quickTimePlayer:
-            return "com.apple.QuickTimePlayerX"
-        case .spotify:
-            return "com.spotify.client"
-        case .safari:
-            return "com.apple.Safari"
+        case .music: return "com.apple.Music"
+        case .tv: return "com.apple.TV"
+        case .quickTimePlayer: return "com.apple.QuickTimePlayerX"
+        case .spotify: return "com.spotify.client"
+        case .vlc: return "org.videolan.vlc"
+        case .safari: return "com.apple.Safari"
+        case .chrome: return "com.google.Chrome"
+        case .arc: return "company.thebrowser.Browser"
+        case .edge: return "com.microsoft.edgemac"
+        case .brave: return "com.brave.Browser"
         }
     }
 
     var displayName: String {
         switch self {
-        case .music:
-            return "Music"
-        case .quickTimePlayer:
-            return "QuickTime Player"
-        case .spotify:
-            return "Spotify"
-        case .safari:
-            return "Safari"
+        case .music: return "Music"
+        case .tv: return "Apple TV"
+        case .quickTimePlayer: return "QuickTime Player"
+        case .spotify: return "Spotify"
+        case .vlc: return "VLC"
+        case .safari: return "Safari"
+        case .chrome: return "Google Chrome"
+        case .arc: return "Arc"
+        case .edge: return "Microsoft Edge"
+        case .brave: return "Brave Browser"
         }
+    }
+
+    var appleScriptApplicationName: String {
+        switch self {
+        case .tv: return "TV"
+        default: return displayName
+        }
+    }
+
+    var isChromiumBrowser: Bool {
+        switch self {
+        case .chrome, .arc, .edge, .brave:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var requiresBrowserJavaScriptSetting: Bool {
+        self == .safari || isChromiumBrowser
     }
 }
 

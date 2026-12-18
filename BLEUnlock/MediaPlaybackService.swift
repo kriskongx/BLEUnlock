@@ -1,6 +1,44 @@
 import Cocoa
 
 extension AppDelegate {
+    func enabledMediaApps() -> Set<ManagedMediaApp> {
+        if let cached = enabledMediaAppsCache { return cached }
+        if let rawList = prefs.stringArray(forKey: enabledMediaAppsKey) {
+            let parsed = Set(rawList.compactMap { ManagedMediaApp(rawValue: $0) })
+            enabledMediaAppsCache = parsed
+            return parsed
+        }
+        enabledMediaAppsCache = ManagedMediaApp.defaultEnabled
+        return ManagedMediaApp.defaultEnabled
+    }
+
+    func setEnabledMediaApps(_ apps: Set<ManagedMediaApp>) {
+        enabledMediaAppsCache = apps
+        let rawList = ManagedMediaApp.allCases.filter { apps.contains($0) }.map(\.rawValue)
+        prefs.set(rawList, forKey: enabledMediaAppsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func setMediaAppEnabled(_ app: ManagedMediaApp, enabled: Bool) {
+        var current = enabledMediaApps()
+        if enabled {
+            current.insert(app)
+        } else {
+            current.remove(app)
+        }
+        setEnabledMediaApps(current)
+        if enabled && prefs.bool(forKey: "pauseItunes") && isRunning(app) && !hasAutomationPermission(for: app) {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                _ = self?.automationPermissionStatus(for: app, askUserIfNeeded: true)
+            }
+        }
+    }
+
+    func isMediaAppInstalled(_ app: ManagedMediaApp) -> Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleIdentifier) != nil
+    }
+
     func isRunning(_ app: ManagedMediaApp) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier).isEmpty
     }
@@ -55,26 +93,76 @@ extension AppDelegate {
 
     func requestAutomationPermissionsIfNeeded() {
         guard prefs.bool(forKey: "pauseItunes") else { return }
-
-        for app in ManagedMediaApp.allCases where isRunning(app) && !hasAutomationPermission(for: app) {
-            guard !automationPermissionPromptedApps.contains(app) else { continue }
+        let enabled = enabledMediaApps()
+        let appsToPrompt = ManagedMediaApp.allCases.filter { app in
+            enabled.contains(app) && isRunning(app) && !automationPermissionPromptedApps.contains(app)
+        }
+        guard !appsToPrompt.isEmpty else { return }
+        for app in appsToPrompt {
             automationPermissionPromptedApps.insert(app)
-
-            let status = automationPermissionStatus(for: app, askUserIfNeeded: true)
-            if status == noErr {
-                bleDebugLog("Automation permission granted for \(app.displayName)")
-            } else {
-                bleDebugLog("Automation permission request for \(app.displayName) returned \(status)")
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            for app in appsToPrompt where !self.hasAutomationPermission(for: app) {
+                let status = self.automationPermissionStatus(for: app, askUserIfNeeded: true)
+                if status == noErr {
+                    bleDebugLog("Automation permission granted for \(app.displayName)")
+                } else {
+                    bleDebugLog("Automation permission request for \(app.displayName) returned \(status)")
+                }
             }
         }
     }
 
+    private func browserPauseJavaScript() -> String {
+        """
+        (() => {
+            let paused = 0;
+            for (const media of document.querySelectorAll('video, audio')) {
+                if (!media.paused) {
+                    media.dataset.bleunlockPaused = '1';
+                    media.pause();
+                    paused += 1;
+                }
+            }
+            return String(paused);
+        })();
+        """
+    }
+
+    private func browserResumeJavaScript() -> String {
+        """
+        (() => {
+            let resumed = 0;
+            for (const media of document.querySelectorAll('video, audio')) {
+                if (media.dataset.bleunlockPaused === '1') {
+                    delete media.dataset.bleunlockPaused;
+                    media.play();
+                    resumed += 1;
+                }
+            }
+            return String(resumed);
+        })();
+        """
+    }
+
     func pauseScript(for app: ManagedMediaApp) -> String {
         switch app {
-        case .music:
+        case .music, .tv, .spotify:
+            let appName = app.appleScriptApplicationName
             return """
-            tell application "Music"
+            tell application "\(appName)"
                 if player state is playing then
+                    pause
+                    return "paused"
+                end if
+                return "noop"
+            end tell
+            """
+        case .vlc:
+            return """
+            tell application "VLC"
+                if playing then
                     pause
                     return "paused"
                 end if
@@ -99,16 +187,6 @@ extension AppDelegate {
                 return "noop"
             end tell
             """
-        case .spotify:
-            return """
-            tell application "Spotify"
-                if player state is playing then
-                    pause
-                    return "paused"
-                end if
-                return "noop"
-            end tell
-            """
         case .safari:
             return """
             tell application "Safari"
@@ -116,19 +194,23 @@ extension AppDelegate {
                 repeat with aWindow in windows
                     repeat with aTab in tabs of aWindow
                         try
-                            set tabResult to do JavaScript "
-                                (() => {
-                                    let paused = 0;
-                                    for (const media of document.querySelectorAll('video, audio')) {
-                                        if (!media.paused) {
-                                            media.dataset.bleunlockPaused = '1';
-                                            media.pause();
-                                            paused += 1;
-                                        }
-                                    }
-                                    return String(paused);
-                                })();
-                            " in aTab
+                            set tabResult to do JavaScript "\(browserPauseJavaScript())" in aTab
+                            set pausedCount to pausedCount + (tabResult as integer)
+                        end try
+                    end repeat
+                end repeat
+                return pausedCount as string
+            end tell
+            """
+        case .chrome, .arc, .edge, .brave:
+            let appName = app.appleScriptApplicationName
+            return """
+            tell application "\(appName)"
+                set pausedCount to 0
+                repeat with aWindow in windows
+                    repeat with aTab in tabs of aWindow
+                        try
+                            set tabResult to execute aTab javascript "\(browserPauseJavaScript())"
                             set pausedCount to pausedCount + (tabResult as integer)
                         end try
                     end repeat
@@ -141,10 +223,21 @@ extension AppDelegate {
 
     func resumeScript(for app: ManagedMediaApp) -> String {
         switch app {
-        case .music:
+        case .music, .tv, .spotify:
+            let appName = app.appleScriptApplicationName
             return """
-            tell application "Music"
+            tell application "\(appName)"
                 if player state is paused then
+                    play
+                    return "played"
+                end if
+                return "noop"
+            end tell
+            """
+        case .vlc:
+            return """
+            tell application "VLC"
+                if not playing then
                     play
                     return "played"
                 end if
@@ -169,16 +262,6 @@ extension AppDelegate {
                 return "noop"
             end tell
             """
-        case .spotify:
-            return """
-            tell application "Spotify"
-                if player state is paused then
-                    play
-                    return "played"
-                end if
-                return "noop"
-            end tell
-            """
         case .safari:
             return """
             tell application "Safari"
@@ -186,19 +269,23 @@ extension AppDelegate {
                 repeat with aWindow in windows
                     repeat with aTab in tabs of aWindow
                         try
-                            set tabResult to do JavaScript "
-                                (() => {
-                                    let resumed = 0;
-                                    for (const media of document.querySelectorAll('video, audio')) {
-                                        if (media.dataset.bleunlockPaused === '1') {
-                                            delete media.dataset.bleunlockPaused;
-                                            media.play();
-                                            resumed += 1;
-                                        }
-                                    }
-                                    return String(resumed);
-                                })();
-                            " in aTab
+                            set tabResult to do JavaScript "\(browserResumeJavaScript())" in aTab
+                            set resumedCount to resumedCount + (tabResult as integer)
+                        end try
+                    end repeat
+                end repeat
+                return resumedCount as string
+            end tell
+            """
+        case .chrome, .arc, .edge, .brave:
+            let appName = app.appleScriptApplicationName
+            return """
+            tell application "\(appName)"
+                set resumedCount to 0
+                repeat with aWindow in windows
+                    repeat with aTab in tabs of aWindow
+                        try
+                            set tabResult to execute aTab javascript "\(browserResumeJavaScript())"
                             set resumedCount to resumedCount + (tabResult as integer)
                         end try
                     end repeat
@@ -211,32 +298,30 @@ extension AppDelegate {
 
     func didPauseMediaApp(_ app: ManagedMediaApp, result: String?) -> Bool {
         guard let result else { return false }
-        switch app {
-        case .safari:
+        if app.requiresBrowserJavaScriptSetting {
             return (Int(result.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
-        default:
-            return result == "paused"
         }
+        return result == "paused"
     }
 
     func didResumeMediaApp(_ app: ManagedMediaApp, result: String?) -> Bool {
         guard let result else { return false }
-        switch app {
-        case .safari:
+        if app.requiresBrowserJavaScriptSetting {
             return (Int(result.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
-        default:
-            return result == "played"
         }
+        return result == "played"
     }
 
     func pauseNowPlaying() {
         guard prefs.bool(forKey: "pauseItunes") else { return }
+        let enabled = enabledMediaApps()
+        guard !enabled.isEmpty else { return }
 
         mediaControlQueue.async {
             self.pausedMediaAppsLock.lock()
             self.pausedMediaApps.removeAll()
             self.pausedMediaAppsLock.unlock()
-            for app in ManagedMediaApp.allCases {
+            for app in ManagedMediaApp.allCases where enabled.contains(app) {
                 guard self.isRunning(app) else { continue }
                 guard self.hasAutomationPermission(for: app) else { continue }
                 let result = self.runAppleScript(self.pauseScript(for: app), label: "pause \(app.displayName)")
