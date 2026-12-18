@@ -274,15 +274,249 @@ extension AppDelegate {
         notifyModernUI()
     }
 
+    // MARK: - User Activity Grace, Trusted Audio Devices & False-Lock Advisor
+
+    func userActivityGraceSeconds() -> Int {
+        if prefs.object(forKey: userActivityGraceSecondsKey) == nil {
+            return UserActivityIdleGuard.defaultGraceSeconds
+        }
+        return UserActivityIdleGuard.normalizedGraceSeconds(prefs.integer(forKey: userActivityGraceSecondsKey))
+    }
+
+    func setUserActivityGraceSeconds(_ seconds: Int) {
+        let clamped = UserActivityIdleGuard.normalizedGraceSeconds(seconds)
+        prefs.set(clamped, forKey: userActivityGraceSecondsKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func isTrustedAudioGuardEnabled() -> Bool {
+        if prefs.object(forKey: trustedAudioGuardEnabledKey) == nil {
+            return !trustedAudioDevices().isEmpty
+        }
+        return prefs.bool(forKey: trustedAudioGuardEnabledKey)
+    }
+
+    func setTrustedAudioGuardEnabled(_ enabled: Bool) {
+        prefs.set(enabled, forKey: trustedAudioGuardEnabledKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func trustedAudioDevices() -> [String] {
+        if let cached = trustedAudioDevicesCache { return cached }
+        let list = prefs.stringArray(forKey: trustedAudioDevicesKey) ?? []
+        trustedAudioDevicesCache = list
+        return list
+    }
+
+    func addTrustedAudioDevice(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = trustedAudioDevices()
+        if !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            list.append(trimmed)
+            trustedAudioDevicesCache = list
+            prefs.set(list, forKey: trustedAudioDevicesKey)
+            scheduleWebDAVAutoBackupIfNeeded()
+            notifyModernUI()
+        }
+    }
+
+    func removeTrustedAudioDevice(_ name: String) {
+        var list = trustedAudioDevices()
+        list.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
+        trustedAudioDevicesCache = list
+        prefs.set(list, forKey: trustedAudioDevicesKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func toggleTrustedAudioDevice(_ name: String) {
+        if trustedAudioDevices().contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            removeTrustedAudioDevice(name)
+        } else {
+            addTrustedAudioDevice(name)
+        }
+    }
+
+    func activeTrustedAudioDeviceName() -> String? {
+        guard isTrustedAudioGuardEnabled() else { return nil }
+        let trusted = trustedAudioDevices()
+        guard !trusted.isEmpty else { return nil }
+        let connected = SystemContextDetector.connectedAudioOutputDeviceNames()
+        return connected.first { dev in
+            trusted.contains { $0.caseInsensitiveCompare(dev) == .orderedSame }
+        }
+    }
+
+    func currentFalseLockSuggestion() -> FalseLockSuggestion? {
+        falseLockAdvisor.suggestion(
+            now: ProcessInfo.processInfo.systemUptime,
+            currentLockRSSI: ble.lockRSSI,
+            lockDisabledValue: ble.LOCK_DISABLED
+        )
+    }
+
+    func applyFalseLockRelaxation() {
+        guard let suggestion = currentFalseLockSuggestion() else { return }
+        setLockRSSIValue(suggestion.recommendedLockRSSI)
+        AppLogger.shared.log(.lock, "已按误锁建议自动放宽锁屏阈值至 \(suggestion.recommendedLockRSSI) dBm")
+        modernUI?.showStatusToast(
+            symbol: "slider.horizontal.3",
+            isGreen: true,
+            title: t("ui_false_lock_applied_toast"),
+            subtitle: "\(suggestion.recommendedLockRSSI) dBm"
+        )
+    }
+
+    func dismissFalseLockSuggestion() {
+        falseLockAdvisor.dismiss(at: ProcessInfo.processInfo.systemUptime)
+        notifyModernUI()
+    }
+
+    private func currentPrePresetSnapshot() -> PrePresetSnapshot {
+        PrePresetSnapshot(
+            unlockRSSI: ble.unlockRSSI,
+            lockRSSI: ble.lockRSSI,
+            lockDelay: Int(ble.proximityTimeout),
+            signalTimeout: Int(ble.signalTimeout),
+            lockOnSignalLoss: ble.lockOnSignalLoss,
+            unlockModeRaw: currentProximityUnlockMode().rawValue,
+            preventLockWhileActive: prefs.bool(forKey: "preventLockWhileActive"),
+            userActivityGraceSeconds: userActivityGraceSeconds(),
+            showPreLockCountdown: isPreLockCountdownEnabled(),
+            preLockCountdownSeconds: preLockCountdownSeconds()
+        )
+    }
+
+    private func loadPrePresetSnapshot() -> PrePresetSnapshot? {
+        guard let data = prefs.data(forKey: prePresetSnapshotKey) else { return nil }
+        return try? JSONDecoder().decode(PrePresetSnapshot.self, from: data)
+    }
+
+    private func savePrePresetSnapshot(_ snapshot: PrePresetSnapshot?) {
+        if let snapshot = snapshot, let data = try? JSONEncoder().encode(snapshot) {
+            prefs.set(data, forKey: prePresetSnapshotKey)
+        } else {
+            prefs.removeObject(forKey: prePresetSnapshotKey)
+        }
+    }
+
+    func activeProximityPreset() -> ProximityPreset? {
+        ProximityPreset.matching(
+            unlockEnabled: ble.unlockRSSI != ble.UNLOCK_DISABLED,
+            unlockRSSI: ble.unlockRSSI,
+            lockEnabled: ble.lockRSSI != ble.LOCK_DISABLED,
+            lockRSSI: ble.lockRSSI,
+            lockDelay: Int(ble.proximityTimeout)
+        )
+    }
+
+    func toggleProximityPreset(_ preset: ProximityPreset) {
+        let currentActive = activeProximityPreset()
+
+        // Clicking the already-active preset cancels it and restores prior custom settings.
+        if currentActive == preset {
+            let saved = loadPrePresetSnapshot()
+            let target = saved ?? .standardDefault
+            savePrePresetSnapshot(nil)
+
+            suppressAutoBackupScheduling = true
+            setUnlockRSSIValue(target.unlockRSSI)
+            setLockRSSIValue(target.lockRSSI)
+            setLockDelayValue(target.lockDelay)
+            if target.lockOnSignalLoss {
+                setSignalTimeoutValue(target.signalTimeout)
+            } else {
+                setSignalLossLockingDisabled()
+            }
+            if let mode = ProximityUnlockMode(rawValue: target.unlockModeRaw) {
+                setProximityUnlockMode(mode)
+            }
+            setPreventLockWhileActiveValue(target.preventLockWhileActive)
+            setUserActivityGraceSeconds(target.userActivityGraceSeconds)
+            setPreLockCountdownEnabled(target.showPreLockCountdown)
+            setPreLockCountdownSeconds(target.preLockCountdownSeconds)
+            suppressAutoBackupScheduling = false
+
+            syncActiveWiFiProfileIfNeeded { p in
+                p.unlockRSSI = target.unlockRSSI
+                p.lockRSSI = target.lockRSSI
+                p.lockDelay = target.lockDelay
+                p.unlockModeRaw = target.unlockModeRaw
+            }
+            scheduleWebDAVAutoBackupIfNeeded()
+            notifyModernUI()
+
+            AppLogger.shared.log(.system, "已取消快捷预设，恢复自定义配置（解锁 \(target.unlockRSSI) / 锁屏 \(target.lockRSSI) / 延迟 \(target.lockDelay)s）")
+            modernUI?.showStatusToast(
+                symbol: "arrow.uturn.backward.circle.fill",
+                isGreen: false,
+                title: t("ui_preset_canceled_toast"),
+                subtitle: saved != nil ? t("ui_preset_restored_custom_subtitle") : t("ui_preset_restored_default_subtitle")
+            )
+            return
+        }
+
+        // Entering a preset from custom settings: snapshot current custom config once.
+        // Switching directly between presets keeps the original pre-preset snapshot intact.
+        if currentActive == nil {
+            savePrePresetSnapshot(currentPrePresetSnapshot())
+        }
+
+        suppressAutoBackupScheduling = true
+        if preset.unlockEnabled {
+            setUnlockRSSIValue(preset.unlockRSSI)
+        } else {
+            setUnlockRSSIValue(ble.UNLOCK_DISABLED)
+        }
+        setLockRSSIValue(preset.lockRSSI)
+        setLockDelayValue(preset.lockDelay)
+        setSignalTimeoutValue(preset.signalTimeout)
+        setProximityUnlockMode(preset.unlockMode)
+        setPreventLockWhileActiveValue(preset.preventLockWhileActive)
+        setUserActivityGraceSeconds(preset.userActivityGraceSeconds)
+        setPreLockCountdownEnabled(true)
+        setPreLockCountdownSeconds(preset.preLockCountdownSeconds)
+        suppressAutoBackupScheduling = false
+
+        syncActiveWiFiProfileIfNeeded { p in
+            p.unlockRSSI = preset.unlockEnabled ? preset.unlockRSSI : ble.UNLOCK_DISABLED
+            p.lockRSSI = preset.lockRSSI
+            p.lockDelay = preset.lockDelay
+            p.unlockModeRaw = preset.unlockMode.rawValue
+        }
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+
+        let presetName: String
+        switch preset {
+        case .office: presetName = t("ui_preset_office")
+        case .home: presetName = t("ui_preset_home")
+        case .highSecurity: presetName = t("ui_preset_high_security")
+        }
+        AppLogger.shared.log(.system, "已应用快捷场景预设：\(presetName)")
+        modernUI?.showStatusToast(
+            symbol: "sparkles",
+            isGreen: true,
+            title: t("ui_preset_applied_toast"),
+            subtitle: presetName
+        )
+    }
+
     // MARK: - Snooze, Manual-Lock Grace, Mute on Lock & Distance Calibration
 
     func preLockSnoozeSeconds() -> Int {
         if prefs.object(forKey: preLockSnoozeSecondsKey) == nil { return 60 }
-        return max(10, min(3600, prefs.integer(forKey: preLockSnoozeSecondsKey)))
+        let raw = prefs.integer(forKey: preLockSnoozeSecondsKey)
+        if raw <= 0 { return 0 }
+        return max(10, min(3600, raw))
     }
 
     func setPreLockSnoozeSeconds(_ seconds: Int) {
-        prefs.set(max(10, min(3600, seconds)), forKey: preLockSnoozeSecondsKey)
+        let clamped = seconds <= 0 ? 0 : max(10, min(3600, seconds))
+        prefs.set(clamped, forKey: preLockSnoozeSecondsKey)
         scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
@@ -357,9 +591,10 @@ extension AppDelegate {
 
     func buildLockDiagnosticSnapshot() -> LockDiagnosticSnapshot {
         let now = ProcessInfo.processInfo.systemUptime
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState,
-                                                         eventType: CGEventType(rawValue: UInt32.max)!)
+        let idle = SystemContextDetector.secondsSinceLastUserInput()
         let protectWhileActive = prefs.bool(forKey: "preventLockWhileActive")
+        let activityGrace = userActivityGraceSeconds()
+        let effectiveIdleThreshold = Int(UserActivityIdleGuard.effectiveThreshold(graceSeconds: activityGrace, lockDelay: ble.proximityTimeout))
         let lockEnabled = ble.lockRSSI != ble.LOCK_DISABLED
         let logicText = ble.lockDeviceLogic == .allAway ? t("all_short") : t("any_short")
 
@@ -454,6 +689,9 @@ extension AppDelegate {
         } else if let ssid = activeTrustedWiFiSSID() {
             summary = String(format: t("ui_diag_trusted_wifi"), ssid)
             isBlocked = true
+        } else if let audioDev = activeTrustedAudioDeviceName() {
+            summary = String(format: t("ui_diag_trusted_audio"), audioDev)
+            isBlocked = true
         } else if let appRule = activeAppLockGuardRule() {
             let modeLabel = appRule.matchMode == .frontmost ? t("ui_app_guard_mode_frontmost") : t("ui_app_guard_mode_running")
             summary = String(format: t("ui_diag_app_guard_blocked"), appRule.appName, modeLabel)
@@ -472,10 +710,15 @@ extension AppDelegate {
         } else if isScreenLocked() {
             summary = t("ui_diag_screen_locked")
             isBlocked = false
-        } else if protectWhileActive && idle < ble.proximityTimeout {
-            summary = String(format: t("ui_diag_user_active"), Int(idle), Int(ble.proximityTimeout))
+        } else if UserActivityIdleGuard.shouldDeferLock(
+            enabled: protectWhileActive,
+            idleSeconds: idle,
+            graceSeconds: activityGrace,
+            lockDelay: ble.proximityTimeout
+        ) {
+            summary = String(format: t("ui_diag_user_active"), Int(idle), effectiveIdleThreshold)
             isBlocked = true
-        } else if let reason = ble.automaticLockReason(idleSeconds: idle, protectWhileActive: protectWhileActive) {
+        } else if let reason = ble.automaticLockReason(idleSeconds: idle, protectWhileActive: false) {
             if !ble.shouldLock {
                 summary = String(format: t("ui_diag_waiting_presence"), reason.rawValue)
                 isBlocked = true

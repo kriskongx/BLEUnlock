@@ -60,6 +60,13 @@ let adaptiveWatchFallbackSecondsKey = "adaptiveWatchFallbackSeconds"
 let localSyncBackupFolderPathKey = "localSyncBackupFolderPath"
 let localSyncAutoBackupEnabledKey = "localSyncAutoBackupEnabled"
 let hasCompletedOnboardingKey = "hasCompletedOnboarding"
+let userActivityGraceSecondsKey = "userActivityGraceSeconds"
+let trustedAudioDevicesKey = "trustedAudioDevices"
+let trustedAudioGuardEnabledKey = "trustedAudioGuardEnabled"
+let enabledMediaAppsKey = "enabledMediaApps"
+let antiTamperPlayAlarmSoundKey = "antiTamperPlayAlarmSound"
+let antiTamperRelockOnIntruderKey = "antiTamperRelockOnIntruder"
+let prePresetSnapshotKey = "prePresetSnapshot"
 
 private func requestNotificationAuthorization() {
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
@@ -199,6 +206,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var deviceRSSIOffsetsCache: [String: Int]? = nil
     var deviceRolesCache: [String: String]? = nil
     var ignoredAssertionProcessesCache: [String]? = nil
+    var trustedAudioDevicesCache: [String]? = nil
+    var enabledMediaAppsCache: Set<ManagedMediaApp>? = nil
+    var falseLockAdvisor = FalseLockAdvisor()
+    var lastAutoLockAt: TimeInterval = 0
+    var lastAutoLockRSSI: Int? = nil
     var autoLockScheduleCache: AutoLockSchedule? = nil
     var trustedWiFiCache: [String]? = nil
     var customScriptsCache: [CustomScriptItem]? = nil
@@ -841,6 +853,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         preLockCountdownActive = false
         pendingLockDevice = nil
         pendingLockDeviceRSSI = nil
+        lastAutoLockAt = ProcessInfo.processInfo.systemUptime
+        lastAutoLockRSSI = deviceRSSI
         cancelAutomaticLockChecks()
         pauseNowPlaying()
         muteAudioIfConfigured()
@@ -884,6 +898,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             cancelPreLockCountdownIfNeeded()
             return
         }
+        if let audioDev = activeTrustedAudioDeviceName() {
+            AppLogger.shared.log(.lock, "暂缓锁屏：当前已连接受信任音频设备（\(audioDev)）", dedupWindow: 15)
+            cancelPreLockCountdownIfNeeded()
+            return
+        }
         if let appRule = activeAppLockGuardRule() {
             AppLogger.shared.log(.lock, "暂缓锁屏：应用白名单命中「\(appRule.appName)」（\(appRule.matchMode.rawValue)）", dedupWindow: 15)
             cancelPreLockCountdownIfNeeded()
@@ -905,10 +924,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             return
         }
 
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState,
-                                                         eventType: CGEventType(rawValue: UInt32.max)!)
+        let idle = SystemContextDetector.secondsSinceLastUserInput()
         let protectWhileActive = prefs.bool(forKey: "preventLockWhileActive")
-        if let trigger = ble.automaticLockTrigger(idleSeconds: idle, protectWhileActive: protectWhileActive) {
+        let activityGrace = userActivityGraceSeconds()
+        if UserActivityIdleGuard.shouldDeferLock(
+            enabled: protectWhileActive,
+            idleSeconds: idle,
+            graceSeconds: activityGrace,
+            lockDelay: ble.proximityTimeout
+        ) {
+            let effectiveThreshold = Int(UserActivityIdleGuard.effectiveThreshold(graceSeconds: activityGrace, lockDelay: ble.proximityTimeout))
+            if ble.automaticLockReason(idleSeconds: 999, protectWhileActive: false) != nil {
+                AppLogger.shared.log(.lock, "暂缓锁屏：正在使用键鼠（空闲 \(Int(idle))s < 需 \(effectiveThreshold)s）", dedupWindow: 10)
+            }
+            return
+        }
+        if let trigger = ble.automaticLockTrigger(idleSeconds: idle, protectWhileActive: false) {
             let reason = trigger.reason
             let device = trigger.device ?? pendingLockDevice
             // Only borrow the pending RSSI when it belongs to the same device;
@@ -927,8 +958,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                         guard let self = self else { return }
                         self.preLockCountdownActive = false
                         let snoozeSecs = self.preLockSnoozeSeconds()
-                        self.preLockSnoozeUntil = ProcessInfo.processInfo.systemUptime + Double(snoozeSecs)
-                        AppLogger.shared.log(.lock, "用户取消了锁屏倒计时，暂缓自动锁屏 \(snoozeSecs) 秒")
+                        if snoozeSecs > 0 {
+                            self.preLockSnoozeUntil = ProcessInfo.processInfo.systemUptime + Double(snoozeSecs)
+                            AppLogger.shared.log(.lock, "用户取消了锁屏倒计时，暂缓自动锁屏 \(snoozeSecs) 秒")
+                        } else {
+                            self.preLockSnoozeUntil = 0
+                            AppLogger.shared.log(.lock, "用户取消了锁屏倒计时")
+                        }
+                        self.falseLockAdvisor.recordCountdownCanceled(
+                            at: ProcessInfo.processInfo.systemUptime,
+                            rssi: deviceRSSI
+                        )
                         self.recordActivity(.lockCanceled, device: device, rssi: deviceRSSI)
                     },
                     onComplete: { [weak self] in
@@ -950,6 +990,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                             AppLogger.shared.log(.lock, "倒计时结束时已连接受信任 Wi-Fi（\(ssid)），放弃锁屏")
                             return
                         }
+                        if let audioDev = self.activeTrustedAudioDeviceName() {
+                            self.preLockCountdownActive = false
+                            AppLogger.shared.log(.lock, "倒计时结束时已连接受信任音频设备（\(audioDev)），放弃锁屏")
+                            return
+                        }
                         if let appRule = self.activeAppLockGuardRule() {
                             self.preLockCountdownActive = false
                             AppLogger.shared.log(.lock, "倒计时结束时命中应用白名单「\(appRule.appName)」，放弃锁屏")
@@ -966,6 +1011,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                             AppLogger.shared.log(.lock, "倒计时结束时检测到防休眠断言 \(assertion.processName)，放弃锁屏")
                             return
                         }
+                        if UserActivityIdleGuard.shouldDeferLock(
+                            enabled: self.prefs.bool(forKey: "preventLockWhileActive"),
+                            idleSeconds: SystemContextDetector.secondsSinceLastUserInput(),
+                            graceSeconds: self.userActivityGraceSeconds(),
+                            lockDelay: self.ble.proximityTimeout
+                        ) {
+                            self.preLockCountdownActive = false
+                            AppLogger.shared.log(.lock, "倒计时期间检测到键鼠活跃输入，已自动放弃锁屏")
+                            return
+                        }
                         AppLogger.shared.log(.lock, "倒计时结束，执行锁屏（\(reason.rawValue)）")
                         self.executeConfirmedAutomaticLock(reason: reason, device: device, deviceRSSI: deviceRSSI)
                     }
@@ -975,9 +1030,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 executeConfirmedAutomaticLock(reason: reason, device: device, deviceRSSI: deviceRSSI)
             }
             return
-        }
-        if protectWhileActive && idle < ble.proximityTimeout && ble.automaticLockReason(idleSeconds: 999, protectWhileActive: false) != nil {
-            AppLogger.shared.log(.lock, "暂缓锁屏：正在使用键鼠（空闲 \(Int(idle))s < 需 \(Int(ble.proximityTimeout))s）", dedupWindow: 10)
         }
         // Keep polling while an away timer is still accumulating, or while
         // activity protection is merely deferring an already-confirmed lock.
@@ -1036,13 +1088,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         guard !prefs.bool(forKey: pauseNowPlayingNoticeShownKey) else { return }
 
         let alert = NSAlert()
-        alert.messageText = "Pause Now Playing Setup"
-        alert.informativeText = """
-        BLEUnlock can pause Music, QuickTime Player, Spotify, and Safari when your Mac locks.
-
-        macOS may ask you to allow BLEUnlock to control those apps. Safari also requires enabling:
-        Develop > Allow JavaScript from Apple Events
-        """
+        alert.messageText = t("ui_pause_media_setup_title")
+        alert.informativeText = t("ui_pause_media_setup_body")
         alert.window.title = "BLEUnlock"
         alert.addButton(withTitle: t("ok"))
         NSApp.activate(ignoringOtherApps: true)
@@ -1087,6 +1134,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func setLockRSSIValue(_ value: Int) {
         prefs.set(value, forKey: "lockRSSI")
         ble.lockRSSI = value
+        falseLockAdvisor.reset()
         AppLogger.shared.log(.lock, "更新锁定阈值：\(value == ble.LOCK_DISABLED ? "禁用" : "\(value) dBm")")
         syncActiveWiFiProfileIfNeeded { $0.lockRSSI = value }
         ble.recheckProximityAfterThresholdChange()

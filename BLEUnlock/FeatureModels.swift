@@ -150,6 +150,258 @@ enum ClamshellUnlockGuard {
     }
 }
 
+// MARK: - Intruder / Non-BLE Unlock Alert Policy
+
+enum IntruderAlertPolicy {
+    /// Determines whether a non-BLE manual screen unlock should fire the `intruded`
+    /// alert & anti-tamper actions (snapshot, alarm sound, auto-relock).
+    /// - Never triggers when no devices are monitored.
+    /// - When away (`!deviceNearby`), triggers even in Lock-Only / Wake-Only modes
+    ///   so high-security lock-only users still get full anti-tamper protection.
+    /// - When nearby (`deviceNearby`), only triggers if automatic BLE unlock is active
+    ///   and the user explicitly disabled "only alert when away".
+    static func shouldTrigger(
+        hasMonitoredDevices: Bool,
+        autoUnlockEnabled: Bool,
+        unlockMode: ProximityUnlockMode,
+        deviceNearby: Bool,
+        onlyWhenAway: Bool
+    ) -> Bool {
+        guard hasMonitoredDevices else { return false }
+        if !deviceNearby {
+            return true
+        }
+        return autoUnlockEnabled && unlockMode != .wakeOnly && !onlyWhenAway
+    }
+}
+
+// MARK: - One-Click Scenario Presets
+
+enum ProximityPreset: String, CaseIterable, Identifiable {
+    case office
+    case home
+    case highSecurity
+
+    var id: String { rawValue }
+
+    var unlockEnabled: Bool {
+        self != .highSecurity
+    }
+
+    var unlockRSSI: Int {
+        switch self {
+        case .office: return -60
+        case .home: return -68
+        case .highSecurity: return -100
+        }
+    }
+
+    var lockRSSI: Int {
+        switch self {
+        case .office: return -78
+        case .home: return -88
+        case .highSecurity: return -70
+        }
+    }
+
+    var lockDelay: Int {
+        switch self {
+        case .office: return 5
+        case .home: return 15
+        case .highSecurity: return 2
+        }
+    }
+
+    var signalTimeout: Int {
+        switch self {
+        case .office: return 60
+        case .home: return 120
+        case .highSecurity: return 30
+        }
+    }
+
+    var unlockMode: ProximityUnlockMode {
+        switch self {
+        case .office, .home: return .adaptive
+        case .highSecurity: return .wakeOnly
+        }
+    }
+
+    var preventLockWhileActive: Bool {
+        self != .highSecurity
+    }
+
+    var userActivityGraceSeconds: Int {
+        switch self {
+        case .office: return 30
+        case .home: return 60
+        case .highSecurity: return 15
+        }
+    }
+
+    var preLockCountdownSeconds: Int {
+        switch self {
+        case .office, .highSecurity: return 3
+        case .home: return 5
+        }
+    }
+
+    static func matching(
+        unlockEnabled: Bool,
+        unlockRSSI: Int,
+        lockEnabled: Bool,
+        lockRSSI: Int,
+        lockDelay: Int
+    ) -> ProximityPreset? {
+        guard lockEnabled else { return nil }
+        return allCases.first { preset in
+            preset.unlockEnabled == unlockEnabled
+                && (!unlockEnabled || preset.unlockRSSI == unlockRSSI)
+                && preset.lockRSSI == lockRSSI
+                && preset.lockDelay == lockDelay
+        }
+    }
+}
+
+/// Captures the user's custom proximity/behavior settings right before applying a
+/// one-click `ProximityPreset`, so clicking the active preset again restores them.
+struct PrePresetSnapshot: Codable, Equatable {
+    var unlockRSSI: Int
+    var lockRSSI: Int
+    var lockDelay: Int
+    var signalTimeout: Int
+    var lockOnSignalLoss: Bool
+    var unlockModeRaw: String
+    var preventLockWhileActive: Bool
+    var userActivityGraceSeconds: Int
+    var showPreLockCountdown: Bool
+    var preLockCountdownSeconds: Int
+
+    /// Standard custom fallback used when unchecking a preset that was already active
+    /// without a saved pre-preset snapshot (guaranteed not to match any preset).
+    static let standardDefault = PrePresetSnapshot(
+        unlockRSSI: -50,
+        lockRSSI: -60,
+        lockDelay: 5,
+        signalTimeout: 60,
+        lockOnSignalLoss: true,
+        unlockModeRaw: ProximityUnlockMode.adaptive.rawValue,
+        preventLockWhileActive: true,
+        userActivityGraceSeconds: UserActivityIdleGuard.defaultGraceSeconds,
+        showPreLockCountdown: true,
+        preLockCountdownSeconds: 3
+    )
+}
+
+// MARK: - User Input Idle Guard & False-Lock Advisor
+
+enum UserActivityIdleGuard {
+    static let supportedGraceOptions: [Int] = [15, 30, 60, 120]
+    static let defaultGraceSeconds: Int = 30
+
+    static func normalizedGraceSeconds(_ raw: Int) -> Int {
+        max(5, min(600, raw))
+    }
+
+    static func effectiveThreshold(graceSeconds: Int, lockDelay: TimeInterval) -> TimeInterval {
+        max(Double(normalizedGraceSeconds(graceSeconds)), max(0, lockDelay))
+    }
+
+    static func shouldDeferLock(
+        enabled: Bool,
+        idleSeconds: TimeInterval,
+        graceSeconds: Int,
+        lockDelay: TimeInterval
+    ) -> Bool {
+        guard enabled else { return false }
+        return idleSeconds < effectiveThreshold(graceSeconds: graceSeconds, lockDelay: lockDelay)
+    }
+}
+
+struct FalseLockSuggestion: Equatable {
+    let eventCount: Int
+    let medianRSSI: Int?
+    let recommendedLockRSSI: Int
+}
+
+struct FalseLockAdvisor {
+    struct Sample: Equatable {
+        let timestamp: TimeInterval
+        let rssi: Int?
+    }
+
+    private(set) var samples: [Sample] = []
+    private(set) var dismissedUntil: TimeInterval = 0
+
+    let rollingWindowSeconds: TimeInterval
+    let triggerThresholdCount: Int
+    let quickManualUnlockWindowSeconds: TimeInterval
+    let dismissCooldownSeconds: TimeInterval
+
+    init(
+        rollingWindowSeconds: TimeInterval = 24 * 3600,
+        triggerThresholdCount: Int = 2,
+        quickManualUnlockWindowSeconds: TimeInterval = 15,
+        dismissCooldownSeconds: TimeInterval = 24 * 3600
+    ) {
+        self.rollingWindowSeconds = rollingWindowSeconds
+        self.triggerThresholdCount = triggerThresholdCount
+        self.quickManualUnlockWindowSeconds = quickManualUnlockWindowSeconds
+        self.dismissCooldownSeconds = dismissCooldownSeconds
+    }
+
+    mutating func recordCountdownCanceled(at now: TimeInterval, rssi: Int?) {
+        prune(now: now)
+        samples.append(Sample(timestamp: now, rssi: rssi))
+    }
+
+    mutating func recordManualUnlock(at now: TimeInterval, secondsSinceAutoLock: TimeInterval?, rssi: Int?) {
+        guard let elapsed = secondsSinceAutoLock,
+              elapsed >= 0,
+              elapsed <= quickManualUnlockWindowSeconds else {
+            return
+        }
+        prune(now: now)
+        samples.append(Sample(timestamp: now, rssi: rssi))
+    }
+
+    mutating func dismiss(at now: TimeInterval) {
+        dismissedUntil = now + dismissCooldownSeconds
+        samples.removeAll()
+    }
+
+    mutating func reset() {
+        samples.removeAll()
+        dismissedUntil = 0
+    }
+
+    mutating func suggestion(
+        now: TimeInterval,
+        currentLockRSSI: Int,
+        lockDisabledValue: Int = -100
+    ) -> FalseLockSuggestion? {
+        prune(now: now)
+        guard currentLockRSSI != lockDisabledValue else { return nil }
+        guard now >= dismissedUntil else { return nil }
+        guard samples.count >= triggerThresholdCount else { return nil }
+
+        let rssiValues = samples.compactMap(\.rssi).sorted()
+        let median: Int? = rssiValues.isEmpty ? nil : rssiValues[rssiValues.count / 2]
+        let relaxed = max(-95, min(currentLockRSSI - 5, -50))
+        guard relaxed < currentLockRSSI else { return nil }
+        return FalseLockSuggestion(
+            eventCount: samples.count,
+            medianRSSI: median,
+            recommendedLockRSSI: relaxed
+        )
+    }
+
+    private mutating func prune(now: TimeInterval) {
+        let cutoff = now - rollingWindowSeconds
+        samples.removeAll { $0.timestamp < cutoff }
+    }
+}
+
 // MARK: - Per-Device Proximity Role
 
 enum DeviceRole: String, CaseIterable, Identifiable, Codable {
@@ -538,9 +790,12 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
 
     // Behavior & Guards
     var preventLockWhileActive: Bool
+    var userActivityGraceSeconds: Int? = nil
     var preventLockDuringPresentation: Bool
     var ignoredAssertionProcesses: [String]
     var preventLockDuringCall: Bool
+    var trustedAudioGuardEnabled: Bool? = nil
+    var trustedAudioDevices: [String]? = nil
     var showPreLockCountdown: Bool
     var preLockCountdownSeconds: Int
     var preLockSnoozeSeconds: Int
@@ -551,6 +806,7 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var adaptiveUnlockFallback: Bool? = nil
     var adaptiveWatchFallbackSeconds: Int? = nil
     var pauseNowPlaying: Bool
+    var enabledMediaApps: [String]? = nil
     var muteAudioOnLock: Bool
     var useScreensaver: Bool
     var sleepDisplay: Bool
@@ -570,6 +826,8 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var appLockGuardRulesData: Data? = nil
     var intruderSnapshotEnabled: Bool? = nil
     var intruderSnapshotSendToNotifications: Bool? = nil
+    var antiTamperPlayAlarmSound: Bool? = nil
+    var antiTamperRelockOnIntruder: Bool? = nil
     var powerUnplugAlertEnabled: Bool? = nil
     var externalStatusExportEnabled: Bool? = nil
     var sanitizedSensitiveTokens: Bool?
@@ -850,7 +1108,10 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
     var enabled: Bool
     var ssids: [String]
     var displayNames: [String]
+    var audioDeviceNames: [String]
     var powerRequirement: ProfilePowerRequirement
+    var schedule: AutoLockSchedule?
+    var onEnterScriptID: UUID?
     var unlockRSSI: Int
     var lockRSSI: Int
     var lockDelay: Int
@@ -864,7 +1125,10 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
         enabled: Bool = true,
         ssids: [String] = [],
         displayNames: [String] = [],
+        audioDeviceNames: [String] = [],
         powerRequirement: ProfilePowerRequirement = .any,
+        schedule: AutoLockSchedule? = nil,
+        onEnterScriptID: UUID? = nil,
         unlockRSSI: Int = -50,
         lockRSSI: Int = -60,
         lockDelay: Int = 5,
@@ -877,7 +1141,10 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
         self.enabled = enabled
         self.ssids = ssids
         self.displayNames = displayNames
+        self.audioDeviceNames = audioDeviceNames
         self.powerRequirement = powerRequirement
+        self.schedule = schedule
+        self.onEnterScriptID = onEnterScriptID
         self.unlockRSSI = unlockRSSI
         self.lockRSSI = lockRSSI
         self.lockDelay = lockDelay
@@ -887,7 +1154,7 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, ssids, displayNames, powerRequirement
+        case id, name, enabled, ssids, displayNames, audioDeviceNames, powerRequirement, schedule, onEnterScriptID
         case unlockRSSI, lockRSSI, lockDelay, pauseAutoLock, unlockModeRaw, intrudedOnlyWhenAway
     }
 
@@ -898,7 +1165,10 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.ssids = try c.decodeIfPresent([String].self, forKey: .ssids) ?? []
         self.displayNames = try c.decodeIfPresent([String].self, forKey: .displayNames) ?? []
+        self.audioDeviceNames = try c.decodeIfPresent([String].self, forKey: .audioDeviceNames) ?? []
         self.powerRequirement = try c.decodeIfPresent(ProfilePowerRequirement.self, forKey: .powerRequirement) ?? .any
+        self.schedule = try c.decodeIfPresent(AutoLockSchedule.self, forKey: .schedule)
+        self.onEnterScriptID = try c.decodeIfPresent(UUID.self, forKey: .onEnterScriptID)
         self.unlockRSSI = try c.decodeIfPresent(Int.self, forKey: .unlockRSSI) ?? -50
         self.lockRSSI = try c.decodeIfPresent(Int.self, forKey: .lockRSSI) ?? -60
         self.lockDelay = try c.decodeIfPresent(Int.self, forKey: .lockDelay) ?? 5
@@ -908,10 +1178,20 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
     }
 
     func matches(ssid: String) -> Bool {
-        matches(ssid: ssid, connectedDisplays: [], onACPower: nil)
+        matches(ssid: ssid, connectedDisplays: [], connectedAudioDevices: [], onACPower: nil, date: Date())
     }
 
     func matches(ssid: String, connectedDisplays: [String], onACPower: Bool?) -> Bool {
+        matches(ssid: ssid, connectedDisplays: connectedDisplays, connectedAudioDevices: [], onACPower: onACPower, date: Date())
+    }
+
+    func matches(
+        ssid: String,
+        connectedDisplays: [String],
+        connectedAudioDevices: [String],
+        onACPower: Bool?,
+        date: Date = Date()
+    ) -> Bool {
         guard enabled else { return false }
         let cleanSSIDs = ssids
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -919,8 +1199,12 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
         let cleanDisplays = displayNames
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let cleanAudio = audioDeviceNames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let hasActiveSchedule = schedule?.enabled == true
 
-        guard !cleanSSIDs.isEmpty || !cleanDisplays.isEmpty || powerRequirement != .any else {
+        guard !cleanSSIDs.isEmpty || !cleanDisplays.isEmpty || !cleanAudio.isEmpty || powerRequirement != .any || hasActiveSchedule else {
             return false
         }
 
@@ -942,6 +1226,16 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
             guard displayHit else { return false }
         }
 
+        if !cleanAudio.isEmpty {
+            let trimmedAudio = connectedAudioDevices
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let audioHit = cleanAudio.contains { target in
+                trimmedAudio.contains { $0.caseInsensitiveCompare(target) == .orderedSame }
+            }
+            guard audioHit else { return false }
+        }
+
         switch powerRequirement {
         case .any:
             break
@@ -949,6 +1243,10 @@ struct WiFiProfile: Codable, Identifiable, Equatable {
             guard onACPower == true else { return false }
         case .battery:
             guard onACPower == false else { return false }
+        }
+
+        if let sched = schedule, sched.enabled {
+            guard sched.isActive(at: date) else { return false }
         }
 
         return true

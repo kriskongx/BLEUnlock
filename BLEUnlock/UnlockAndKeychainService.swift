@@ -635,6 +635,8 @@ extension AppDelegate {
         lastScreensaverStartedAt = 0
         if triggeredByPasswordUnlock || triggeredByWatchUnlock {
             unlockedAt = now
+            lastAutoLockAt = 0
+            lastAutoLockRSSI = nil
             if triggeredByPasswordUnlock {
                 AppLogger.shared.log(.lock, usedAdaptiveFallback ? "屏幕已通过自适应回退密码解锁" : "屏幕已通过靠近密码自动解锁")
             } else {
@@ -643,20 +645,37 @@ extension AppDelegate {
             recordActivity(.unlocked, device: unlockedDevice, rssi: unlockedDeviceRSSI)
             runScript("unlocked", device: unlockedDevice, deviceRSSI: unlockedDeviceRSSI)
             playNowPlaying()
+        } else if lastAutoLockAt > 0 {
+            let uptimeNow = ProcessInfo.processInfo.systemUptime
+            let elapsedSinceAutoLock = uptimeNow - lastAutoLockAt
+            falseLockAdvisor.recordManualUnlock(
+                at: uptimeNow,
+                secondsSinceAutoLock: elapsedSinceAutoLock,
+                rssi: lastAutoLockRSSI ?? strongestMonitoredRSSI()
+            )
+            lastAutoLockAt = 0
+            lastAutoLockRSSI = nil
+            notifyModernUI()
         }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, !self.isScreenLocked() else { return }
             bleDebugLog("onUnlock")
             if Date().timeIntervalSince1970 >= self.unlockedAt + 10 {
                 let deviceNearby = self.ble.hasNearbyMonitoredDevice()
-                let shouldEmitIntruded = self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED
-                    && unlockMode != .wakeOnly
-                    && (!self.isIntrudedOnlyWhenAwayEnabled() || !deviceNearby)
+                let autoUnlockEnabled = self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED
+                let shouldEmitIntruded = IntruderAlertPolicy.shouldTrigger(
+                    hasMonitoredDevices: !self.ble.monitoredUUIDs.isEmpty,
+                    autoUnlockEnabled: autoUnlockEnabled,
+                    unlockMode: unlockMode,
+                    deviceNearby: deviceNearby,
+                    onlyWhenAway: self.isIntrudedOnlyWhenAwayEnabled()
+                )
                 if shouldEmitIntruded {
                     self.recordActivity(.intruded)
                     self.runScript("intruded")
                     self.captureIntruderSnapshotIfEnabled()
-                } else if self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED && deviceNearby {
+                    self.handleAntiTamperIntruderEscalation(deviceNearby: deviceNearby)
+                } else if autoUnlockEnabled && deviceNearby {
                     AppLogger.shared.log(.lock, "屏幕已手动/Watch 解锁，且监控设备就在附近，已跳过非蓝牙解锁告警")
                 }
                 self.playNowPlaying()
