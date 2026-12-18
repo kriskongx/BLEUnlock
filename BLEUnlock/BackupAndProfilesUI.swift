@@ -6,10 +6,17 @@ import UniformTypeIdentifiers
 // MARK: - WebDAV Cloud Backup Window
 
 struct WebDAVBackupView: View {
+    private enum BackupCenterTab: String, CaseIterable {
+        case localAndFolder
+        case webdav
+    }
+
+    @ObservedObject var store: BLEUnlockUIStore
     weak var appDelegate: AppDelegate?
     var onPreviewRestore: (String, [BackupDiffItem], @escaping (Bool) -> Void) -> Void
     var onClose: () -> Void
 
+    @State private var selectedTab: BackupCenterTab
     @State private var serverURL: String
     @State private var remoteFileName: String
     @State private var username: String
@@ -40,14 +47,17 @@ struct WebDAVBackupView: View {
     }()
 
     init(
+        store: BLEUnlockUIStore,
         appDelegate: AppDelegate?,
         onPreviewRestore: @escaping (String, [BackupDiffItem], @escaping (Bool) -> Void) -> Void,
         onClose: @escaping () -> Void
     ) {
+        self.store = store
         self.appDelegate = appDelegate
         self.onPreviewRestore = onPreviewRestore
         self.onClose = onClose
         let cfg = appDelegate?.webDAVConfig() ?? .defaultConfig
+        _selectedTab = State(initialValue: cfg.serverURL.isEmpty ? .localAndFolder : .webdav)
         _serverURL = State(initialValue: cfg.serverURL)
         _remoteFileName = State(initialValue: cfg.normalizedFileName)
         _username = State(initialValue: cfg.username)
@@ -94,9 +104,9 @@ struct WebDAVBackupView: View {
                             .foregroundColor(.accentColor)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(t("ui_webdav_title"))
+                        Text(t("ui_backup_center_title"))
                             .font(.system(size: 14, weight: .semibold))
-                        Text(t("ui_webdav_subtitle"))
+                        Text(selectedTab == .webdav ? t("ui_webdav_subtitle") : t("ui_backup_center_subtitle"))
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -104,6 +114,94 @@ struct WebDAVBackupView: View {
                     Spacer(minLength: 4)
                 }
 
+                Picker("", selection: $selectedTab) {
+                    Text(t("ui_backup_tab_local")).tag(BackupCenterTab.localAndFolder)
+                    Text(t("ui_webdav_short")).tag(BackupCenterTab.webdav)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if selectedTab == .localAndFolder {
+                    // Local JSON File Export / Import
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t("ui_backup_json_title"))
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text(t("ui_config_backup_caption"))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button(t("ui_export_short")) {
+                                store.exportConfigurationJSON()
+                            }
+                            .controlSize(.small)
+                            Button(t("ui_import_short")) {
+                                store.importConfigurationJSON()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                    }
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+
+                    // iCloud Drive / Local Synced Folder
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t("ui_icloud_sync_row"))
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text(
+                                    store.localSyncFolderPath.isEmpty
+                                        ? t("ui_icloud_sync_caption")
+                                        : (store.localSyncFolderPath as NSString).abbreviatingWithTildeInPath
+                                )
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                            Button(t("ui_icloud_sync_choose_btn")) {
+                                store.chooseLocalSyncBackupFolder()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+
+                        SettingsRowDivider()
+                        compactToggleRow(
+                            title: t("ui_icloud_sync_auto_help"),
+                            isOn: Binding(
+                                get: { store.localSyncAutoBackupEnabled },
+                                set: { store.setLocalSyncAutoBackupEnabled($0) }
+                            )
+                        )
+
+                        if !store.localSyncFolderPath.isEmpty {
+                            SettingsRowDivider()
+                            HStack(spacing: 8) {
+                                Spacer()
+                                Button(t("ui_icloud_sync_restore_btn")) {
+                                    store.restoreFromLocalSyncFolder()
+                                }
+                                .controlSize(.small)
+                                Button(t("ui_icloud_sync_backup_btn")) {
+                                    store.backupToLocalSyncFolder()
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+                } else {
                 // Connection settings card
                 VStack(spacing: 0) {
                     formRow(label: t("ui_webdav_server_label")) {
@@ -174,7 +272,7 @@ struct WebDAVBackupView: View {
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 112)
+                        .frame(width: AppPickerWidth.standard)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
@@ -350,10 +448,11 @@ struct WebDAVBackupView: View {
                     .disabled(!canSubmit)
                 }
                 .padding(.top, 2)
+                } // end WebDAV tab
             }
             .padding(18)
         }
-        .frame(width: 468, height: 500)
+        .frame(width: 480, height: 520)
         .onChange(of: autoBackupEnabled) { _ in saveOptionsOnly() }
         .onChange(of: keepVersionsCount) { _ in saveOptionsOnly() }
         .onChange(of: excludeSensitiveTokens) { _ in saveOptionsOnly() }
@@ -1199,6 +1298,58 @@ struct WiFiProfilesManagerView: View {
                         }
                     }
                     SettingsRowDivider()
+                    profileRow(label: t("ui_profiles_audio_label")) {
+                        let allAudio: [String] = {
+                            var seen = Set<String>()
+                            var merged: [String] = []
+                            for dev in store.connectedAudioDevices + binding.wrappedValue.audioDeviceNames {
+                                let k = dev.lowercased()
+                                if !dev.isEmpty && seen.insert(k).inserted {
+                                    merged.append(dev)
+                                }
+                            }
+                            return merged
+                        }()
+                        if allAudio.isEmpty {
+                            Text(t("ui_trusted_audio_empty"))
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(allAudio, id: \.self) { dev in
+                                        let selected = binding.wrappedValue.audioDeviceNames.contains {
+                                            $0.caseInsensitiveCompare(dev) == .orderedSame
+                                        }
+                                        Button(action: {
+                                            var list = binding.wrappedValue.audioDeviceNames
+                                            if let idx = list.firstIndex(where: { $0.caseInsensitiveCompare(dev) == .orderedSame }) {
+                                                list.remove(at: idx)
+                                            } else {
+                                                list.append(dev)
+                                            }
+                                            binding.wrappedValue.audioDeviceNames = list
+                                        }) {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "headphones")
+                                                    .font(.system(size: 9.5))
+                                                Text(dev)
+                                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundColor(selected ? .white : .primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.08)))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingsRowDivider()
                     profileRow(label: t("ui_profiles_power_label")) {
                         Picker("", selection: binding.powerRequirement) {
                             Text(t("ui_profiles_power_any")).tag(ProfilePowerRequirement.any)
@@ -1206,7 +1357,88 @@ struct WiFiProfilesManagerView: View {
                             Text(t("ui_profiles_power_battery")).tag(ProfilePowerRequirement.battery)
                         }
                         .labelsHidden()
-                        .frame(width: 140)
+                        .frame(width: AppPickerWidth.standard)
+                        Spacer()
+                    }
+                    SettingsRowDivider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text(t("ui_profiles_schedule_label"))
+                                .font(.system(size: 12))
+                                .frame(width: 86, alignment: .leading)
+                            Toggle("", isOn: Binding(
+                                get: { binding.wrappedValue.schedule?.enabled == true },
+                                set: { enabled in
+                                    var sched = binding.wrappedValue.schedule ?? AutoLockSchedule(
+                                        enabled: enabled,
+                                        startHour: 9,
+                                        startMinute: 0,
+                                        endHour: 19,
+                                        endMinute: 0,
+                                        activeWeekdays: AutoLockSchedule.allWeekdays
+                                    )
+                                    sched.enabled = enabled
+                                    binding.wrappedValue.schedule = sched
+                                }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            if let sched = binding.wrappedValue.schedule, sched.enabled {
+                                Picker("", selection: Binding(
+                                    get: { sched.startHour },
+                                    set: { h in
+                                        var next = binding.wrappedValue.schedule ?? AutoLockSchedule.defaultSchedule
+                                        next.enabled = true
+                                        next.startHour = h
+                                        binding.wrappedValue.schedule = next
+                                    }
+                                )) {
+                                    ForEach(0..<24, id: \.self) { h in
+                                        Text(String(format: "%02d:00", h)).tag(h)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(width: AppPickerWidth.compact)
+                                Text("–")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { sched.endHour },
+                                    set: { h in
+                                        var next = binding.wrappedValue.schedule ?? AutoLockSchedule.defaultSchedule
+                                        next.enabled = true
+                                        next.endHour = h
+                                        binding.wrappedValue.schedule = next
+                                    }
+                                )) {
+                                    ForEach(0..<24, id: \.self) { h in
+                                        Text(String(format: "%02d:00", h)).tag(h)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(width: AppPickerWidth.compact)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    SettingsRowDivider()
+                    profileRow(label: t("ui_profiles_script_label")) {
+                        Picker("", selection: Binding<String>(
+                            get: { binding.wrappedValue.onEnterScriptID?.uuidString ?? "" },
+                            set: { raw in binding.wrappedValue.onEnterScriptID = UUID(uuidString: raw) }
+                        )) {
+                            Text(t("ui_profiles_script_none")).tag("")
+                            ForEach(store.customScripts) { script in
+                                Text(script.displayName).tag(script.id.uuidString)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: AppPickerWidth.standard)
                         Spacer()
                     }
                     SettingsRowDivider()
@@ -1214,7 +1446,13 @@ struct WiFiProfilesManagerView: View {
                         HStack {
                             Slider(value: Binding(
                                 get: { Double(binding.wrappedValue.unlockRSSI) },
-                                set: { binding.wrappedValue.unlockRSSI = Int($0.rounded()) }
+                                set: { newVal in
+                                    let clamped = Int(newVal.rounded())
+                                    binding.wrappedValue.unlockRSSI = clamped
+                                    if binding.wrappedValue.lockRSSI > clamped {
+                                        binding.wrappedValue.lockRSSI = max(-95, clamped)
+                                    }
+                                }
                             ), in: -90 ... -30, step: 1)
                             Text("\(binding.wrappedValue.unlockRSSI) dBm")
                                 .font(.system(size: 11.5).monospacedDigit())
@@ -1226,7 +1464,13 @@ struct WiFiProfilesManagerView: View {
                         HStack {
                             Slider(value: Binding(
                                 get: { Double(binding.wrappedValue.lockRSSI) },
-                                set: { binding.wrappedValue.lockRSSI = Int($0.rounded()) }
+                                set: { newVal in
+                                    let clamped = Int(newVal.rounded())
+                                    binding.wrappedValue.lockRSSI = clamped
+                                    if binding.wrappedValue.unlockRSSI < clamped {
+                                        binding.wrappedValue.unlockRSSI = min(-30, clamped)
+                                    }
+                                }
                             ), in: -95 ... -40, step: 1)
                             Text("\(binding.wrappedValue.lockRSSI) dBm")
                                 .font(.system(size: 11.5).monospacedDigit())
@@ -1243,7 +1487,7 @@ struct WiFiProfilesManagerView: View {
                             Text("60s").tag(60)
                         }
                         .labelsHidden()
-                        .frame(width: 110)
+                        .frame(width: AppPickerWidth.standard)
                         Spacer()
                     }
                     SettingsRowDivider()
@@ -1259,7 +1503,7 @@ struct WiFiProfilesManagerView: View {
                             Text(t("ui_unlock_mode_wake_only")).tag(ProximityUnlockMode.wakeOnly.rawValue)
                         }
                         .labelsHidden()
-                        .frame(width: 162)
+                        .frame(width: AppPickerWidth.standard)
                         Spacer()
                     }
                     SettingsRowDivider()
@@ -1318,6 +1562,9 @@ struct WiFiProfilesManagerView: View {
         if !profile.displayNames.isEmpty {
             parts.append("\(t("ui_profiles_display_label")): " + profile.displayNames.joined(separator: ", "))
         }
+        if !profile.audioDeviceNames.isEmpty {
+            parts.append("\(t("ui_profiles_audio_label")): " + profile.audioDeviceNames.joined(separator: ", "))
+        }
         switch profile.powerRequirement {
         case .acPower:
             parts.append(t("ui_profiles_power_ac"))
@@ -1325,6 +1572,13 @@ struct WiFiProfilesManagerView: View {
             parts.append(t("ui_profiles_power_battery"))
         case .any:
             break
+        }
+        if let sched = profile.schedule, sched.enabled {
+            parts.append(sched.formattedRange)
+        }
+        if let scriptID = profile.onEnterScriptID,
+           let script = store.customScripts.first(where: { $0.id == scriptID }) {
+            parts.append("⚡ \(script.displayName)")
         }
         return parts.isEmpty ? "Wi-Fi: -" : parts.joined(separator: " · ")
     }

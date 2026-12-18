@@ -3,9 +3,27 @@ import SwiftUI
 
 // MARK: - Diagnostic Log Viewer
 
+struct DiagnosticHealthIssue: Identifiable, Equatable {
+    enum FixAction: Equatable {
+        case openBluetoothSettings
+        case openAccessibilitySettings
+        case authorizeKeychain
+        case setPassword
+        case resetPasswordBreaker
+        case resumeAutoLock
+    }
+
+    let id: String
+    let isCritical: Bool
+    let message: String
+    let fixLabel: String?
+    let fixAction: FixAction?
+}
+
 final class DiagnosticLogStore: ObservableObject {
     weak var appDelegate: AppDelegate?
     @Published var diagnostic: LockDiagnosticSnapshot? = nil
+    @Published var healthIssues: [DiagnosticHealthIssue] = []
     @Published var entries: [AppLogEntry] = []
     @Published var selectedCategory: AppLogCategory? = nil
     @Published var searchText: String = ""
@@ -55,6 +73,102 @@ final class DiagnosticLogStore: ObservableObject {
 
     func refreshDiagnostic() {
         diagnostic = appDelegate?.buildLockDiagnosticSnapshot()
+        healthIssues = buildHealthIssues()
+    }
+
+    private func buildHealthIssues() -> [DiagnosticHealthIssue] {
+        guard let app = appDelegate else { return [] }
+        var issues: [DiagnosticHealthIssue] = []
+
+        if !app.ble.isBluetoothAuthorized {
+            issues.append(DiagnosticHealthIssue(
+                id: "bt_perm",
+                isCritical: true,
+                message: t("ui_health_bt_missing"),
+                fixLabel: t("ui_permission_open_settings"),
+                fixAction: .openBluetoothSettings
+            ))
+        }
+        if app.requiresAccessibilityPermission() && !app.checkAccessibility(showPrompt: false) {
+            issues.append(DiagnosticHealthIssue(
+                id: "ax_perm",
+                isCritical: true,
+                message: t("ui_health_ax_missing"),
+                fixLabel: t("ui_permission_open_settings"),
+                fixAction: .openAccessibilitySettings
+            ))
+        }
+        if app.isKeychainSilentAuthorizationNeeded() {
+            issues.append(DiagnosticHealthIssue(
+                id: "kc_perm",
+                isCritical: true,
+                message: t("ui_health_keychain_needed"),
+                fixLabel: t("ui_health_authorize_now"),
+                fixAction: .authorizeKeychain
+            ))
+        }
+        let mode = app.currentProximityUnlockMode()
+        if app.ble.unlockRSSI != app.ble.UNLOCK_DISABLED
+            && (mode == .password || mode == .adaptive)
+            && !app.hasStoredPassword() {
+            issues.append(DiagnosticHealthIssue(
+                id: "no_pw",
+                isCritical: true,
+                message: t("ui_health_no_password"),
+                fixLabel: t("set_password"),
+                fixAction: .setPassword
+            ))
+        }
+        if app.passwordUnlockBreaker.isTripped {
+            issues.append(DiagnosticHealthIssue(
+                id: "pw_breaker",
+                isCritical: true,
+                message: t("ui_password_breaker_title"),
+                fixLabel: t("ui_password_breaker_reset_btn"),
+                fixAction: .resetPasswordBreaker
+            ))
+        }
+        if app.autoLockPaused {
+            issues.append(DiagnosticHealthIssue(
+                id: "paused",
+                isCritical: false,
+                message: t("ui_health_autolock_paused"),
+                fixLabel: t("ui_resume_autolock"),
+                fixAction: .resumeAutoLock
+            ))
+        }
+        if SystemContextDetector.isClamshellClosedWithoutExternalDisplay() {
+            issues.append(DiagnosticHealthIssue(
+                id: "clamshell",
+                isCritical: false,
+                message: t("ui_health_clamshell"),
+                fixLabel: nil,
+                fixAction: nil
+            ))
+        }
+        return issues
+    }
+
+    func performHealthFix(_ action: DiagnosticHealthIssue.FixAction) {
+        guard let app = appDelegate else { return }
+        switch action {
+        case .openBluetoothSettings:
+            app.openBluetoothPrivacySettings()
+        case .openAccessibilitySettings:
+            app.openAccessibilitySettings()
+        case .authorizeKeychain:
+            app.authorizeKeychainAccessOnDesktop()
+        case .setPassword:
+            app.askPassword()
+        case .resetPasswordBreaker:
+            app.passwordUnlockBreaker.reset()
+            app.notifyModernUI()
+        case .resumeAutoLock:
+            app.resumeAutoLock()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.refreshAll()
+        }
     }
 
     func clearLogs() {
@@ -244,6 +358,49 @@ struct DiagnosticLogView: View {
                         diagChip(String(format: t("ui_diag_chip_idle"), d.idleSeconds))
                         diagChip(String(format: t("ui_diag_chip_should_lock"), d.shouldLockFlag ? t("ui_yes") : t("ui_no")))
                         diagChip(String(format: t("ui_diag_chip_polling"), d.timerRunning ? t("ui_on") : t("ui_off")))
+                    }
+
+                    // 1-Click Unlock & Lock Health Check
+                    if logStore.healthIssues.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 11))
+                                .foregroundColor(.green)
+                            Text(t("ui_health_all_ok"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.green.opacity(0.08)))
+                    } else {
+                        VStack(spacing: 5) {
+                            ForEach(logStore.healthIssues) { issue in
+                                HStack(spacing: 8) {
+                                    Image(systemName: issue.isCritical ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(issue.isCritical ? .red : .orange)
+                                    Text(issue.message)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 6)
+                                    if let label = issue.fixLabel, let action = issue.fixAction {
+                                        Button(label) {
+                                            logStore.performHealthFix(action)
+                                        }
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill((issue.isCritical ? Color.red : Color.orange).opacity(0.09))
+                                )
+                            }
+                        }
                     }
 
                     if !d.devices.isEmpty {

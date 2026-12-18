@@ -980,7 +980,6 @@ struct URLSchemeGuideView: View {
         let descKey: String
     }
 
-    @ObservedObject var store: BLEUnlockUIStore
     @State private var copiedURL: String? = nil
 
     private var sections: [(titleKey: String, items: [CommandEntry])] {
@@ -1068,31 +1067,7 @@ struct URLSchemeGuideView: View {
                                                 .foregroundColor(.secondary)
                                         }
                                         Spacer(minLength: 6)
-                                        Button(action: {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(item.url, forType: .string)
-                                            copiedURL = item.url
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                                                if copiedURL == item.url {
-                                                    copiedURL = nil
-                                                }
-                                            }
-                                        }) {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: copiedURL == item.url ? "checkmark" : "doc.on.doc")
-                                                    .font(.system(size: 10))
-                                                Text(copiedURL == item.url ? t("ui_copied") : t("ui_copy"))
-                                                    .font(.system(size: 10.5, weight: .medium))
-                                            }
-                                            .foregroundColor(copiedURL == item.url ? .green : .secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3.5)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .fill(copiedURL == item.url ? Color.green.opacity(0.14) : Color.primary.opacity(0.06))
-                                            )
-                                        }
-                                        .buttonStyle(.plain)
+                                        copyPillButton(value: item.url)
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
@@ -1102,69 +1077,41 @@ struct URLSchemeGuideView: View {
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
                         }
                     }
-
-                    // Live status.json section for SketchyBar / Raycast / Shortcuts
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(t("ui_status_json_guide_sec"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 4)
-
-                        let path = store.externalStatusFilePath.isEmpty
-                            ? "~/Library/Application Support/BLEUnlock/status.json"
-                            : store.externalStatusFilePath
-                        let cliSnippet = "jq -r '.state + \" \" + ((.nearestEffectiveRSSI // \"-\") | tostring)' \"\(path)\""
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                Text(t("ui_status_export_caption"))
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Button(t("ui_status_reveal_btn")) {
-                                    store.openExternalStatusFileInFinder()
-                                }
-                                .controlSize(.small)
-                            }
-                            HStack(spacing: 8) {
-                                Text(path)
-                                    .font(.system(size: 10.5).monospaced())
-                                    .foregroundColor(.primary)
-                                    .textSelection(.enabled)
-                                    .lineLimit(2)
-                                Spacer(minLength: 4)
-                                Button(copiedURL == path ? t("ui_copied") : t("ui_copy")) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(path, forType: .string)
-                                    copiedURL = path
-                                }
-                                .controlSize(.small)
-                            }
-                            HStack(spacing: 8) {
-                                Text(cliSnippet)
-                                    .font(.system(size: 10).monospaced())
-                                    .foregroundColor(.secondary)
-                                    .textSelection(.enabled)
-                                    .lineLimit(2)
-                                Spacer(minLength: 4)
-                                Button(copiedURL == cliSnippet ? t("ui_copied") : t("ui_copy")) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(cliSnippet, forType: .string)
-                                    copiedURL = cliSnippet
-                                }
-                                .controlSize(.small)
-                            }
-                        }
-                        .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
-                    }
                 }
                 .padding(.vertical, 2)
             }
         }
         .padding(18)
         .frame(minWidth: 500, minHeight: 420)
+    }
+
+    private func copyPillButton(value: String) -> some View {
+        let isCopied = copiedURL == value
+        return Button(action: {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+            copiedURL = value
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                if copiedURL == value {
+                    copiedURL = nil
+                }
+            }
+        }) {
+            HStack(spacing: 3.5) {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10))
+                Text(isCopied ? t("ui_copied") : t("ui_copy"))
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .foregroundColor(isCopied ? .green : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06))
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1833,5 +1780,398 @@ struct DeviceCalibrationView: View {
         }
         .padding(16)
         .frame(width: 360)
+    }
+}
+
+// MARK: - Intruder Snapshots In-App Gallery
+
+struct IntruderSnapshotsGalleryView: View {
+    @ObservedObject var store: BLEUnlockUIStore
+    @State private var snapshots: [IntruderSnapshotFile] = []
+    @State private var selectedID: String? = nil
+    @State private var imageCache: [String: NSImage] = [:]
+
+    private static let dateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return df
+    }()
+
+    private var selectedItem: IntruderSnapshotFile? {
+        if let id = selectedID, let hit = snapshots.first(where: { $0.id == id }) {
+            return hit
+        }
+        return snapshots.first
+    }
+
+    private func reloadSnapshots() {
+        let items = store.listIntruderSnapshots()
+        snapshots = items
+        let validIDs = Set(items.map(\.id))
+        imageCache = imageCache.filter { validIDs.contains($0.key) }
+        if let current = selectedID, items.contains(where: { $0.id == current }) {
+            loadImageIfNeeded(for: items.first(where: { $0.id == current }))
+            return
+        }
+        selectedID = items.first?.id
+        loadImageIfNeeded(for: items.first)
+    }
+
+    private func loadImageIfNeeded(for item: IntruderSnapshotFile?) {
+        guard let item = item, imageCache[item.id] == nil else { return }
+        let id = item.id
+        let url = item.url
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let img = NSImage(contentsOf: url) else { return }
+            DispatchQueue.main.async {
+                if self.snapshots.contains(where: { $0.id == id }) {
+                    self.imageCache[id] = img
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(Color.orange.opacity(0.15))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.orange)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("ui_intruder_gallery_title"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(String(format: t("ui_intruder_gallery_subtitle"), snapshots.count))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(t("ui_status_reveal_btn")) {
+                    store.openIntruderSnapshotsFolder()
+                }
+                .controlSize(.small)
+                if !snapshots.isEmpty {
+                    Button(t("ui_clear_history")) {
+                        store.clearIntruderSnapshots()
+                        reloadSnapshots()
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            Divider()
+
+            if snapshots.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 28))
+                        .foregroundColor(.secondary.opacity(0.55))
+                    Text(t("ui_intruder_gallery_empty"))
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 12) {
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(snapshots) { item in
+                                let active = selectedItem?.id == item.id
+                                Button(action: {
+                                    selectedID = item.id
+                                    loadImageIfNeeded(for: item)
+                                }) {
+                                    HStack(spacing: 8) {
+                                        if let img = imageCache[item.id] {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 48, height: 34)
+                                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(Color.primary.opacity(0.08))
+                                                .frame(width: 48, height: 34)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(Self.dateFormatter.string(from: item.createdAt))
+                                                .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Text("\(max(1, item.sizeBytes / 1024)) KB")
+                                                .font(.system(size: 10).monospacedDigit())
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer(minLength: 2)
+                                    }
+                                    .padding(6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.035))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(active ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .onAppear {
+                                    loadImageIfNeeded(for: item)
+                                }
+                            }
+                        }
+                        .padding(2)
+                    }
+                    .frame(width: 210)
+
+                    if let current = selectedItem {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.black.opacity(0.85))
+                                if let fullImg = imageCache[current.id] {
+                                    Image(nsImage: fullImg)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                } else {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .onAppear {
+                                loadImageIfNeeded(for: current)
+                            }
+
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(current.fileName)
+                                        .font(.system(size: 11, weight: .medium).monospaced())
+                                        .lineLimit(1)
+                                    Text("\(Self.dateFormatter.string(from: current.createdAt)) · \(max(1, current.sizeBytes / 1024)) KB")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Button(t("ui_status_reveal_btn")) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([current.url])
+                                }
+                                .controlSize(.small)
+                                Button(role: .destructive) {
+                                    store.deleteIntruderSnapshot(url: current.url)
+                                    reloadSnapshots()
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .onAppear { reloadSnapshots() }
+        .onChange(of: store.intruderSnapshotCount) { _ in
+            reloadSnapshots()
+        }
+    }
+}
+
+// MARK: - Media Apps Picker Dialog
+
+struct MediaAppsPickerView: View {
+    @ObservedObject var store: BLEUnlockUIStore
+    var onDone: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "play.square.stack.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("ui_media_apps_dialog_title"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(t("ui_media_apps_hint"))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(ManagedMediaApp.allCases.enumerated()), id: \.element.id) { idx, app in
+                    if idx > 0 {
+                        SettingsRowDivider()
+                    }
+                    let isSelected = store.enabledMediaApps.contains(app)
+                    let isInstalled = store.isMediaAppInstalled(app)
+                    Button(action: {
+                        store.setMediaAppEnabled(app, enabled: !isSelected)
+                    }) {
+                        HStack(spacing: 10) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 14))
+                                .foregroundColor(isSelected ? .accentColor : .secondary.opacity(0.55))
+                            Text(app.displayName)
+                                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                                .foregroundColor(.primary)
+                            Spacer()
+                            if isInstalled {
+                                Text(t("ui_media_app_installed"))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundColor(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.green.opacity(0.12)))
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7.5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+
+            HStack {
+                Button(t("ui_reset")) {
+                    store.resetEnabledMediaApps()
+                }
+                .controlSize(.small)
+                Spacer()
+                Button(t("ui_done")) {
+                    onDone()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 390)
+    }
+}
+
+// MARK: - Trusted Audio / Peripheral Devices Dialog
+
+struct TrustedAudioDevicesView: View {
+    @ObservedObject var store: BLEUnlockUIStore
+    var onDone: () -> Void
+
+    private var allDevices: [String] {
+        var seen = Set<String>()
+        var merged: [String] = []
+        for dev in store.connectedAudioDevices + store.trustedAudioDevices {
+            let key = dev.lowercased()
+            if !dev.isEmpty && seen.insert(key).inserted {
+                merged.append(dev)
+            }
+        }
+        return merged
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "headphones.circle.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t("ui_trusted_audio_title"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(t("ui_trusted_audio_caption"))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(spacing: 0) {
+                if allDevices.isEmpty {
+                    Text(t("ui_trusted_audio_empty"))
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                } else {
+                    ForEach(Array(allDevices.enumerated()), id: \.element) { idx, dev in
+                        if idx > 0 {
+                            SettingsRowDivider()
+                        }
+                        let selected = store.trustedAudioDevices.contains {
+                            $0.caseInsensitiveCompare(dev) == .orderedSame
+                        }
+                        let connected = store.connectedAudioDevices.contains {
+                            $0.caseInsensitiveCompare(dev) == .orderedSame
+                        }
+                        Button(action: {
+                            store.toggleTrustedAudioDevice(dev)
+                        }) {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(selected ? .accentColor : .secondary.opacity(0.55))
+                                Image(systemName: "headphones")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                                Text(dev)
+                                    .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                if connected {
+                                    Text(t("ui_trusted_audio_connected"))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.green.opacity(0.12)))
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+
+            HStack {
+                Button(t("ui_refresh")) {
+                    store.refreshConnectedAudioDevices()
+                }
+                .controlSize(.small)
+                Spacer()
+                Button(t("ui_done")) {
+                    onDone()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 410)
     }
 }

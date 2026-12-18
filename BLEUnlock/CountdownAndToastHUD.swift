@@ -7,6 +7,9 @@ private struct PreLockCountdownView: View {
 
     private var subtitleText: String {
         let s = state.snoozeSeconds
+        if s <= 0 {
+            return t("ui_prelock_countdown_subtitle_no_snooze")
+        }
         if s >= 60 && s % 60 == 0 {
             let mins = s / 60
             return String(format: t("ui_prelock_countdown_subtitle_mins"), mins)

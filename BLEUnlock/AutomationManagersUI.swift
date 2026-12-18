@@ -467,7 +467,7 @@ struct CustomScriptsManagerView: View {
                             }
                             .labelsHidden()
                             .controlSize(.mini)
-                            .frame(width: 68)
+                            .frame(width: AppPickerWidth.compact)
                         }
 
                         HStack(spacing: 4) {
@@ -487,7 +487,7 @@ struct CustomScriptsManagerView: View {
                             }
                             .labelsHidden()
                             .controlSize(.mini)
-                            .frame(width: 64)
+                            .frame(width: AppPickerWidth.compact)
                         }
                     }
 
@@ -1281,7 +1281,7 @@ struct EventNotificationsManagerView: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 150)
+                    .frame(width: AppPickerWidth.standard)
                 }
 
                 VStack(spacing: 0) {
@@ -1339,7 +1339,7 @@ struct EventNotificationsManagerView: View {
                                 Text(t("ui_notif_bark_level_passive")).tag("passive")
                             }
                             .labelsHidden()
-                            .frame(width: 150)
+                            .frame(width: AppPickerWidth.standard)
                             Spacer()
                         }
                         SettingsRowDivider()

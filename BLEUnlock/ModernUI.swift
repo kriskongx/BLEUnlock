@@ -55,6 +55,7 @@ struct ControlCenterPopoverView: View {
     var onOpenBluetoothSettings: () -> Void
     var onOpenAbout: () -> Void
     var onOpenLogs: () -> Void
+    var onOpenCalibration: () -> Void
     var onEditDevice: (UIDeviceRow) -> Void
     var onShowPauseMenu: () -> Void
     var onQuit: () -> Void
@@ -188,6 +189,49 @@ struct ControlCenterPopoverView: View {
                         onOpenLogs()
                     }
                 }
+
+                hairline
+            }
+
+            if let suggestion = store.falseLockSuggestion {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lightbulb.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.orange)
+                        Text(String(format: t("ui_false_lock_banner_title"), suggestion.eventCount))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button(action: { store.dismissFalseLockSuggestion() }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    HStack(spacing: 6) {
+                        if let median = suggestion.medianRSSI {
+                            Text(String(format: t("ui_false_lock_banner_rssi"), median, suggestion.recommendedLockRSSI))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button(String(format: t("ui_false_lock_relax_btn"), suggestion.recommendedLockRSSI)) {
+                            store.applyFalseLockRelaxation()
+                        }
+                        .controlSize(.mini)
+                        Button(t("ui_calib_wizard_open_btn")) {
+                            onClose()
+                            onOpenCalibration()
+                        }
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.09))
 
                 hairline
             }

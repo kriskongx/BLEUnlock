@@ -296,7 +296,6 @@
 "ui_call_media_camera" = "摄像头";
 "ui_call_media_mic" = "麦克风";
 "ui_config_backup_caption" = "备份或还原配置（不含密码）";
-"ui_config_backup_row" = "配置备份";
 "ui_device_role_menu" = "设备角色";
 "ui_diag_call_blocked" = "通话保护生效中：检测到正在使用%@";
 "ui_diag_no_lock_role_devices" = "所有监控设备均设为「仅靠近解锁」，自动锁屏不会触发";
@@ -366,7 +365,6 @@
 "ui_webdav_subtitle" = "支持坚果云、Nextcloud、群晖、AList 等标准 WebDAV（不含钥匙串解锁密码）";
 "ui_webdav_test_btn" = "测试连接";
 "ui_webdav_test_ok" = "WebDAV 连接正常";
-"ui_webdav_title" = "WebDAV 云端备份";
 "ui_webdav_upload_btn" = "备份到云端";
 "ui_webdav_upload_ok" = "配置已备份到 WebDAV";
 "ui_webdav_username_label" = "用户名";
@@ -471,7 +469,7 @@
 "ui_adaptive_fallback_delay_caption" = "超过此时间仍处于锁屏时，自动输入钥匙串密码解锁";
 "ui_adaptive_fallback_delay_title" = "Watch 未解锁回退等待";
 "ui_adaptive_missing_password_hint" = "尚未保存解锁密码，Watch 无法解锁时将无法自动回退密码";
-"ui_unlock_mode_adaptive" = "自适应（Watch 优先）";
+"ui_unlock_mode_adaptive" = "自适应解锁";
 "ui_unlock_mode_adaptive_caption" = "优先触发 Apple Watch 解锁，若超时未解锁则自动回退输入密码";
 "ui_unlock_mode_password" = "密码自动解锁";
 "ui_unlock_mode_password_caption" = "靠近后自动输入钥匙串中保存的密码解锁";
@@ -513,10 +511,10 @@
 "ui_notif_field_sign_secret" = "加签密钥";
 "ui_notif_field_optional_secret" = "可选（启用加签校验时填写）";
 "ui_notif_bark_level" = "提醒级别";
-"ui_notif_bark_level_auto" = "自动（告警类使用强提醒）";
-"ui_notif_bark_level_active" = "普通提醒 (active)";
-"ui_notif_bark_level_sensitive" = "时效性强提醒 (timeSensitive)";
-"ui_notif_bark_level_passive" = "静默提醒 (passive)";
+"ui_notif_bark_level_auto" = "自动匹配";
+"ui_notif_bark_level_active" = "普通提醒";
+"ui_notif_bark_level_sensitive" = "时效强提醒";
+"ui_notif_bark_level_passive" = "静默提醒";
 "ui_notif_bark_sound" = "推送铃声";
 "ui_notif_bark_sound_ph" = "可选（如 alarm、chime）";
 "ui_notif_bark_icon" = "自定义图标";
@@ -699,7 +697,7 @@
 "ui_intruder_test_btn" = "测试抓拍";
 "ui_intruder_testing" = "正在抓拍…";
 "ui_intruder_test_ok" = "已保存：%@";
-"ui_intruder_open_folder" = "打开目录 (%d 张)";
+"ui_intruder_gallery_btn" = "预览画廊 (%d)";
 "ui_intruder_cam_denied" = "未获得摄像头权限，请在「系统设置 → 隐私与安全性 → 摄像头」中允许 BLEUnlock 访问。";
 "ui_intruder_cam_unavailable" = "未检测到可用摄像头。";
 "ui_intruder_cam_timeout" = "摄像头抓拍超时。";
@@ -713,7 +711,6 @@
 "ui_status_export_caption" = "自动写入只读状态 JSON，供 SketchyBar、Raycast 与快捷指令实时读取";
 "ui_status_reveal_btn" = "显示文件";
 "ui_status_exported_toast" = "已刷新并复制 status.json";
-"ui_status_json_guide_sec" = "实时状态文件（SketchyBar / Raycast / 快捷指令）";
 "ui_url_cmd_calibrate" = "打开交互式距离校准向导";
 "ui_url_cmd_status" = "立即刷新 status.json 并复制状态内容到剪贴板";
 
@@ -728,3 +725,61 @@
 "ui_insights_canceled_alerts" = "取消倒计时 / 安全告警";
 "ui_insights_canceled_alerts_sub" = "近 7 天";
 "ui_insights_high_cancel_hint" = "近 7 天取消倒计时较频繁，建议适当调低锁定 RSSI 或增加延迟锁定时间。";
+
+/* 键鼠防误锁、误锁建议、音频防锁、媒体应用选择、抓拍画廊与情景模式扩展 */
+"ui_diag_trusted_audio" = "已暂缓：已连接受信任音频设备（%@）";
+"ui_popover_status_audio_guard" = "音频设备防锁生效中：%@";
+"ui_false_lock_applied_toast" = "已放宽锁屏阈值";
+"ui_false_lock_banner_title" = "近期检测到 %d 次疑似误锁";
+"ui_false_lock_banner_rssi" = "当时中位数 %d dBm · 建议 %d dBm";
+"ui_false_lock_relax_btn" = "放宽至 %d dBm";
+"ui_media_apps_hint" = "勾选需要联动的播放器（仅对已勾选应用请求自动化授权）：";
+"ui_pause_media_setup_title" = "锁定暂停「播放中」提示";
+"ui_pause_media_setup_body" = "BLEUnlock 可在锁屏时自动暂停并解锁恢复已勾选的媒体播放器与浏览器（音乐、Apple TV、QuickTime、Spotify、VLC、Safari、Chrome、Arc、Edge、Brave）。\n\nmacOS 可能会请求对已勾选应用的自动化权限；浏览器标签页还需在浏览器的「开发 / 显示」菜单中开启「允许来自 Apple 事件的 JavaScript」。";
+"ui_trusted_audio_title" = "受信任音频 / 外设防锁";
+"ui_trusted_audio_caption" = "连接已选蓝牙耳机或外接音频设备时，暂缓自动锁屏";
+"ui_trusted_audio_empty" = "未检测到音频输出设备";
+"ui_intruder_gallery_title" = "防篡改抓拍画廊";
+"ui_intruder_gallery_subtitle" = "共保存 %d 张抓拍照片";
+"ui_intruder_gallery_empty" = "暂无防篡改抓拍照片";
+"ui_antitamper_alarm_toggle" = "异常事件时播放警示音";
+"ui_antitamper_alarm_caption" = "触发离座非蓝牙解锁或离座拔电告警时播放系统警示提示音";
+"ui_antitamper_relock_toggle" = "离座非蓝牙解锁后自动二次锁屏";
+"ui_antitamper_relock_caption" = "监控设备不在附近发生非蓝牙解锁时，抓拍后 2 秒自动重新锁屏";
+"ui_profiles_audio_label" = "音频 / 外设";
+"ui_profiles_schedule_label" = "生效时段";
+"ui_profiles_script_label" = "切换联动脚本";
+"ui_profiles_script_none" = "不执行";
+"ui_prelock_countdown_subtitle_no_snooze" = "移动鼠标、按键或点击取消以放弃本次锁屏";
+"ui_media_apps_dialog_title" = "联动暂停的媒体应用";
+"ui_media_apps_count_btn" = "应用 (%d)";
+"ui_media_app_installed" = "已安装";
+"ui_trusted_audio_count_btn" = "设备 (%d)";
+"ui_trusted_audio_config_btn" = "配置…";
+"ui_trusted_audio_connected" = "已连接";
+
+/* 统一备份中心、场景预设与一键体检 */
+"ui_backup_center_title" = "配置备份与同步";
+"ui_backup_center_subtitle" = "支持本地 JSON 导入导出、iCloud/目录自动同步与 WebDAV 云端备份";
+"ui_backup_tab_local" = "本地与目录";
+"ui_backup_json_title" = "本地 JSON 文件";
+"ui_preset_row_title" = "快速预设";
+"ui_preset_office" = "办公标准";
+"ui_preset_home" = "居家宽松";
+"ui_preset_high_security" = "高安全·仅锁屏";
+"ui_preset_office_tip" = "解锁 -60 dBm · 锁屏 -78 dBm · 延迟 5 秒 · 自适应解锁 · 键鼠 30 秒保护";
+"ui_preset_home_tip" = "解锁 -68 dBm · 锁屏 -88 dBm · 延迟 15 秒 · 自适应解锁 · 键鼠 60 秒保护";
+"ui_preset_high_security_tip" = "关闭靠近解锁 · 锁屏 -70 dBm · 延迟 2 秒 · 离开即快速锁屏";
+"ui_preset_applied_toast" = "已应用快捷预设";
+"ui_preset_canceled_toast" = "已取消快捷预设";
+"ui_preset_restored_custom_subtitle" = "已恢复应用前的自定义配置";
+"ui_preset_restored_default_subtitle" = "已恢复默认自定义配置";
+"ui_preset_cancel_tip" = "再次点击可取消预设并恢复原自定义配置";
+"ui_health_all_ok" = "一键体检通过：蓝牙、辅助功能、钥匙串与解锁条件均正常";
+"ui_health_bt_missing" = "缺少蓝牙权限，无法扫描或监测设备距离";
+"ui_health_ax_missing" = "缺少辅助功能权限，靠近自动解锁与唤醒将无法生效";
+"ui_health_keychain_needed" = "钥匙串静默读取尚未放行，请在桌面授权并点击「始终允许」";
+"ui_health_authorize_now" = "立即授权";
+"ui_health_no_password" = "当前解锁方式需要钥匙串密码，但尚未设置";
+"ui_health_autolock_paused" = "自动锁屏当前处于暂停状态";
+"ui_health_clamshell" = "当前为合盖且无外接显示器状态，已暂停靠近自动解锁";

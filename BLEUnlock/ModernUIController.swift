@@ -33,6 +33,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var updateStore: UpdateInstallerStore?
     private var scheduleWindow: NSWindow?
     private var assertionWhitelistWindow: NSWindow?
+    private var mediaAppsWindow: NSWindow?
+    private var trustedAudioWindow: NSWindow?
     private var webDAVWindow: NSWindow?
     private var scriptsManagerWindow: NSWindow?
     private var notificationsManagerWindow: NSWindow?
@@ -42,6 +44,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var urlSchemeGuideWindow: NSWindow?
     private var activityHistoryWindow: NSWindow?
     private var distanceCalibrationWindow: NSWindow?
+    private var intruderSnapshotsWindow: NSWindow?
     private var rssiChartWindow: NSWindow?
     private var rssiChartStore: RSSIChartDetailStore?
     var countdownPanel: FloatingPopoverPanel?
@@ -74,6 +77,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             || (quickActionsWindow?.isVisible == true)
             || (scheduleWindow?.isVisible == true)
             || (assertionWhitelistWindow?.isVisible == true)
+            || (mediaAppsWindow?.isVisible == true)
+            || (trustedAudioWindow?.isVisible == true)
             || (scriptsManagerWindow?.isVisible == true)
             || (notificationsManagerWindow?.isVisible == true)
             || (webDAVWindow?.isVisible == true)
@@ -84,6 +89,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             || (urlSchemeGuideWindow?.isVisible == true)
             || (activityHistoryWindow?.isVisible == true)
             || (distanceCalibrationWindow?.isVisible == true)
+            || (intruderSnapshotsWindow?.isVisible == true)
             || (onboardingWindow?.isVisible == true)
             || (updateWindow?.isVisible == true)
     }
@@ -117,6 +123,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             onOpenBluetoothSettings: { [weak self] in self?.appDelegate?.openBluetoothSettings() },
             onOpenAbout: { [weak self] in self?.appDelegate?.showAboutBox() },
             onOpenLogs: { [weak self] in self?.openDiagnosticLogs() },
+            onOpenCalibration: { [weak self] in self?.openCalibrationWizardDialog() },
             onEditDevice: { [weak self] row in self?.openDeviceCalibration(for: row) },
             onShowPauseMenu: { [weak self] in self?.showPauseContextMenu() },
             onQuit: { NSApplication.shared.terminate(nil) }
@@ -541,14 +548,50 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         )
     }
 
+    func openMediaAppsDialog() {
+        presentHostedWindow(
+            storage: \.mediaAppsWindow,
+            title: t("ui_media_apps_dialog_title"),
+            moveToActiveSpace: false,
+            sizing: .fitWidth(390),
+            placement: .relativeTo(settingsWindow),
+            recreateIfExisting: true,
+            makeView: {
+                MediaAppsPickerView(store: store) { [weak self] in
+                    self?.mediaAppsWindow?.close()
+                    self?.mediaAppsWindow = nil
+                }
+            }
+        )
+    }
+
+    func openTrustedAudioDialog() {
+        store.refreshConnectedAudioDevices()
+        presentHostedWindow(
+            storage: \.trustedAudioWindow,
+            title: t("ui_trusted_audio_title"),
+            moveToActiveSpace: false,
+            sizing: .fitWidth(410),
+            placement: .relativeTo(settingsWindow),
+            recreateIfExisting: true,
+            makeView: {
+                TrustedAudioDevicesView(store: store) { [weak self] in
+                    self?.trustedAudioWindow?.close()
+                    self?.trustedAudioWindow = nil
+                }
+            }
+        )
+    }
+
     func openWebDAVDialog() {
         presentHostedWindow(
             storage: \.webDAVWindow,
-            title: t("ui_webdav_title"),
-            sizing: .fixed(width: 468, height: 500),
+            title: t("ui_backup_center_title"),
+            sizing: .fixed(width: 480, height: 520),
             recreateIfExisting: true,
             makeView: {
                 WebDAVBackupView(
+                    store: store,
                     appDelegate: appDelegate,
                     onPreviewRestore: { [weak self] sourceLabel, diffs, confirmAction in
                         self?.openBackupDiffConfirmDialog(
@@ -621,7 +664,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             styleMask: [.titled, .closable, .resizable],
             sizing: .fixed(width: 540, height: 540, minSize: NSSize(width: 520, height: 460)),
             placement: .relativeTo(settingsWindow),
-            makeView: { URLSchemeGuideView(store: store) }
+            makeView: { URLSchemeGuideView() }
         )
     }
 
@@ -670,6 +713,16 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             sizing: .fixed(width: 600, height: 470, minSize: NSSize(width: 540, height: 400)),
             makeView: { ActivityHistoryManagerView(store: store) }
+        )
+    }
+
+    func openIntruderSnapshotsDialog() {
+        presentHostedWindow(
+            storage: \.intruderSnapshotsWindow,
+            title: t("ui_intruder_gallery_title"),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            sizing: .fixed(width: 640, height: 460, minSize: NSSize(width: 540, height: 380)),
+            makeView: { IntruderSnapshotsGalleryView(store: store) }
         )
     }
 
@@ -1184,10 +1237,16 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         activityHistoryWindow = nil
         distanceCalibrationWindow?.close()
         distanceCalibrationWindow = nil
+        intruderSnapshotsWindow?.close()
+        intruderSnapshotsWindow = nil
         scheduleWindow?.close()
         scheduleWindow = nil
         assertionWhitelistWindow?.close()
         assertionWhitelistWindow = nil
+        mediaAppsWindow?.close()
+        mediaAppsWindow = nil
+        trustedAudioWindow?.close()
+        trustedAudioWindow = nil
         quickActionsWindow?.close()
         quickActionsWindow = nil
         calibrationWindow?.close()
@@ -1323,6 +1382,12 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             onOpenAssertionWhitelist: { [weak self] in
                 self?.openAssertionWhitelistDialog()
             },
+            onOpenMediaApps: { [weak self] in
+                self?.openMediaAppsDialog()
+            },
+            onOpenTrustedAudio: { [weak self] in
+                self?.openTrustedAudioDialog()
+            },
             onOpenWebDAV: { [weak self] in
                 self?.openWebDAVDialog()
             },
@@ -1340,6 +1405,9 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             },
             onOpenURLSchemeGuide: { [weak self] in
                 self?.openURLSchemeGuideDialog()
+            },
+            onOpenIntruderGallery: { [weak self] in
+                self?.openIntruderSnapshotsDialog()
             },
             onResetFactoryDefaults: { [weak self] in
                 self?.openFactoryResetDialog()
@@ -1400,7 +1468,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             } else if closingWindow === onboardingWindow {
                 onboardingWindow = nil
                 appDelegate?.prefs.set(true, forKey: hasCompletedOnboardingKey)
-                if !isDeviceListShown {
+                if !isDeviceListShown && distanceCalibrationWindow?.isVisible != true {
                     appDelegate?.ble.stopScanning()
                 }
             } else if closingWindow === updateWindow {
@@ -1411,6 +1479,10 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 scheduleWindow = nil
             } else if closingWindow === assertionWhitelistWindow {
                 assertionWhitelistWindow = nil
+            } else if closingWindow === mediaAppsWindow {
+                mediaAppsWindow = nil
+            } else if closingWindow === trustedAudioWindow {
+                trustedAudioWindow = nil
             } else if closingWindow === webDAVWindow {
                 webDAVWindow = nil
             } else if closingWindow === scriptsManagerWindow {
@@ -1429,9 +1501,11 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 activityHistoryWindow = nil
             } else if closingWindow === distanceCalibrationWindow {
                 distanceCalibrationWindow = nil
-                if !isDeviceListShown {
+                if !isDeviceListShown && onboardingWindow?.isVisible != true {
                     appDelegate?.ble.stopScanning()
                 }
+            } else if closingWindow === intruderSnapshotsWindow {
+                intruderSnapshotsWindow = nil
             } else if closingWindow === rssiChartWindow {
                 rssiChartStore?.stopLiveUpdates()
             } else if closingWindow === settingsWindow {

@@ -996,7 +996,7 @@ struct DistanceCalibrationWizardView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(maxWidth: 210)
+                    .frame(width: AppPickerWidth.standard)
                     .disabled(phase == .nearSampling || phase == .farPrep || phase == .farSampling)
                 }
                 Spacer()
@@ -1230,6 +1230,7 @@ struct DistanceCalibrationWizardView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                     Spacer()
                     Button(appliedSuccess ? t("ui_calib_applied_ok") : t("ui_calib_apply_btn")) {
                         store.applyDistanceCalibration(rec, targetProfileID: selectedProfileID)

@@ -296,7 +296,6 @@
 "ui_call_media_camera" = "Camera";
 "ui_call_media_mic" = "Microphone";
 "ui_config_backup_caption" = "Backup or restore config (no passwords)";
-"ui_config_backup_row" = "Configuration Backup";
 "ui_device_role_menu" = "Device Role";
 "ui_diag_call_blocked" = "Call guard active: %@ in use";
 "ui_diag_no_lock_role_devices" = "All monitored devices are Unlock-Only; auto-lock will not trigger";
@@ -366,7 +365,6 @@
 "ui_webdav_subtitle" = "Works with Nextcloud, Jianguoyun, Synology, AList & any WebDAV (excludes unlock password)";
 "ui_webdav_test_btn" = "Test";
 "ui_webdav_test_ok" = "WebDAV connection succeeded";
-"ui_webdav_title" = "WebDAV Cloud Backup";
 "ui_webdav_upload_btn" = "Back Up Now";
 "ui_webdav_upload_ok" = "Configuration backed up to WebDAV";
 "ui_webdav_username_label" = "Username";
@@ -471,7 +469,7 @@
 "ui_adaptive_fallback_delay_caption" = "Auto-type saved password if still locked after this wait";
 "ui_adaptive_fallback_delay_title" = "Fallback Wait for Watch";
 "ui_adaptive_missing_password_hint" = "No saved password yet — password fallback will be skipped until set";
-"ui_unlock_mode_adaptive" = "Adaptive (Watch)";
+"ui_unlock_mode_adaptive" = "Adaptive";
 "ui_unlock_mode_adaptive_caption" = "Try Apple Watch unlock first, then fall back to saved password if unavailable";
 "ui_unlock_mode_password" = "Auto Password";
 "ui_unlock_mode_password_caption" = "Automatically type saved password when near";
@@ -513,10 +511,10 @@
 "ui_notif_field_sign_secret" = "Sign Secret";
 "ui_notif_field_optional_secret" = "Optional HMAC signing secret";
 "ui_notif_bark_level" = "Alert Level";
-"ui_notif_bark_level_auto" = "Auto (urgent for alerts)";
-"ui_notif_bark_level_active" = "Active (standard)";
+"ui_notif_bark_level_auto" = "Auto";
+"ui_notif_bark_level_active" = "Active";
 "ui_notif_bark_level_sensitive" = "Time Sensitive";
-"ui_notif_bark_level_passive" = "Passive (silent)";
+"ui_notif_bark_level_passive" = "Passive";
 "ui_notif_bark_sound" = "Sound";
 "ui_notif_bark_sound_ph" = "Optional (e.g. alarm, chime)";
 "ui_notif_bark_icon" = "Icon URL";
@@ -699,7 +697,7 @@
 "ui_intruder_test_btn" = "Test Snapshot";
 "ui_intruder_testing" = "Capturing…";
 "ui_intruder_test_ok" = "Saved: %@";
-"ui_intruder_open_folder" = "Open Folder (%d)";
+"ui_intruder_gallery_btn" = "Gallery (%d)";
 "ui_intruder_cam_denied" = "Camera permission denied. Enable Camera access for BLEUnlock in System Settings → Privacy & Security.";
 "ui_intruder_cam_unavailable" = "No available camera detected.";
 "ui_intruder_cam_timeout" = "Camera capture timed out.";
@@ -713,7 +711,6 @@
 "ui_status_export_caption" = "Continuously writes read-only JSON state for SketchyBar, Raycast & Shortcuts";
 "ui_status_reveal_btn" = "Reveal File";
 "ui_status_exported_toast" = "Status JSON Exported & Copied";
-"ui_status_json_guide_sec" = "Live Status File (SketchyBar / Raycast / Shortcuts)";
 "ui_url_cmd_calibrate" = "Open the interactive distance calibration wizard";
 "ui_url_cmd_status" = "Force-refresh status.json and copy its JSON to clipboard";
 
@@ -728,3 +725,61 @@
 "ui_insights_canceled_alerts" = "Canceled / Alerts (7d)";
 "ui_insights_canceled_alerts_sub" = "Countdowns / Security";
 "ui_insights_high_cancel_hint" = "You canceled several lock countdowns recently — consider lowering Lock RSSI or increasing Lock Delay.";
+
+/* Idle Grace, False-Lock Advisor, Audio Guard, Media Picker, Gallery & Expanded Profiles */
+"ui_diag_trusted_audio" = "Deferred: trusted audio device connected (%@)";
+"ui_popover_status_audio_guard" = "Lock guard active: audio device %@";
+"ui_false_lock_applied_toast" = "Lock Threshold Relaxed";
+"ui_false_lock_banner_title" = "Detected %d recent false-lock signs";
+"ui_false_lock_banner_rssi" = "Median %d dBm · try %d dBm";
+"ui_false_lock_relax_btn" = "Set %d dBm";
+"ui_media_apps_hint" = "Select apps to pause on lock (only checked apps request Automation permission):";
+"ui_pause_media_setup_title" = "Pause \"Now Playing\" Setup";
+"ui_pause_media_setup_body" = "BLEUnlock can automatically pause and resume checked media players and browsers (Music, Apple TV, QuickTime, Spotify, VLC, Safari, Chrome, Arc, Edge, Brave) when your Mac locks.\n\nmacOS may ask for Automation permission for checked apps. Browser tabs also require enabling \"Allow JavaScript from Apple Events\" in the browser's Develop / View menu.";
+"ui_trusted_audio_title" = "Trusted Audio / Peripheral Devices";
+"ui_trusted_audio_caption" = "Defer automatic locking while any selected headphones or USB audio device is connected";
+"ui_trusted_audio_empty" = "No audio output devices detected";
+"ui_intruder_gallery_title" = "Intruder Snapshots Gallery";
+"ui_intruder_gallery_subtitle" = "%d saved snapshots";
+"ui_intruder_gallery_empty" = "No snapshots captured yet";
+"ui_antitamper_alarm_toggle" = "Play Alert Chime on Security Event";
+"ui_antitamper_alarm_caption" = "Sound a loud system chime on away non-Bluetooth unlock or away power-unplug alerts";
+"ui_antitamper_relock_toggle" = "Auto Re-Lock on Away Non-Bluetooth Unlock";
+"ui_antitamper_relock_caption" = "Automatically re-lock the Mac 2s after an away non-Bluetooth unlock (after snapshot)";
+"ui_profiles_audio_label" = "Audio / Dock";
+"ui_profiles_schedule_label" = "Time Window";
+"ui_profiles_script_label" = "On-Enter Script";
+"ui_profiles_script_none" = "None";
+"ui_prelock_countdown_subtitle_no_snooze" = "Move mouse, press a key, or click Cancel to abort";
+"ui_media_apps_dialog_title" = "Media Apps to Pause";
+"ui_media_apps_count_btn" = "Apps (%d)";
+"ui_media_app_installed" = "Installed";
+"ui_trusted_audio_count_btn" = "Devices (%d)";
+"ui_trusted_audio_config_btn" = "Configure…";
+"ui_trusted_audio_connected" = "Connected";
+
+/* Unified Backup Center, Scenario Presets & 1-Click Health Check */
+"ui_backup_center_title" = "Backup & Sync";
+"ui_backup_center_subtitle" = "Local JSON export/import, synced folder backup, and WebDAV cloud sync";
+"ui_backup_tab_local" = "Local & Folder";
+"ui_backup_json_title" = "Local JSON File";
+"ui_preset_row_title" = "Quick Presets";
+"ui_preset_office" = "Office";
+"ui_preset_home" = "Home";
+"ui_preset_high_security" = "Lock Only";
+"ui_preset_office_tip" = "Unlock -60 dBm · Lock -78 dBm · 5s delay · Adaptive unlock · 30s input grace";
+"ui_preset_home_tip" = "Unlock -68 dBm · Lock -88 dBm · 15s delay · Adaptive unlock · 60s input grace";
+"ui_preset_high_security_tip" = "Disable auto-unlock · Lock -70 dBm · 2s delay · Strict away lock";
+"ui_preset_applied_toast" = "Preset Applied";
+"ui_preset_canceled_toast" = "Preset Canceled";
+"ui_preset_restored_custom_subtitle" = "Restored your previous custom settings";
+"ui_preset_restored_default_subtitle" = "Restored standard custom settings";
+"ui_preset_cancel_tip" = "Click again to cancel preset and restore custom settings";
+"ui_health_all_ok" = "All ready: permissions, Keychain, and proximity unlock checks passed";
+"ui_health_bt_missing" = "Bluetooth permission is not granted — scanning and proximity detection cannot run";
+"ui_health_ax_missing" = "Accessibility permission is not granted — auto-unlock and Watch wake cannot fire";
+"ui_health_keychain_needed" = "Keychain silent access needs a one-time desktop approval (click Always Allow)";
+"ui_health_authorize_now" = "Authorize Now";
+"ui_health_no_password" = "Current unlock mode needs a Keychain password, but none is saved yet";
+"ui_health_autolock_paused" = "Auto-lock is currently paused";
+"ui_health_clamshell" = "MacBook lid is closed with no external display — auto-unlock is paused";

@@ -299,7 +299,7 @@ struct OnboardingWizardView: View {
                         Text(t("ui_unlock_mode_wake_only")).tag(ProximityUnlockMode.wakeOnly)
                     }
                     .labelsHidden()
-                    .frame(width: 190)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)

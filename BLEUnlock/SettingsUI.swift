@@ -27,6 +27,13 @@ private struct SettingsCurrentBodyHeightKey: PreferenceKey {
     }
 }
 
+enum AppPickerWidth {
+    /// Unified standard dropdown width used across all Settings tabs & dialogs (matches Lock Delay).
+    static let standard: CGFloat = 118
+    /// Compact width for paired/inline micro-pickers (time ranges, script timeout/cooldown, app match mode).
+    static let compact: CGFloat = 82
+}
+
 struct BLEUnlockSettingsView: View {
     @ObservedObject var store: BLEUnlockUIStore
     var onOpenPassword: () -> Void
@@ -38,12 +45,15 @@ struct BLEUnlockSettingsView: View {
     var onOpenSchedule: () -> Void
     var onOpenWiFiProfiles: () -> Void
     var onOpenAssertionWhitelist: () -> Void
+    var onOpenMediaApps: () -> Void
+    var onOpenTrustedAudio: () -> Void
     var onOpenWebDAV: () -> Void
     var onOpenScriptsManager: () -> Void
     var onOpenNotificationsManager: () -> Void
     var onOpenActivityHistory: () -> Void
     var onOpenCalibrationWizard: () -> Void
     var onOpenURLSchemeGuide: () -> Void
+    var onOpenIntruderGallery: () -> Void
     var onResetFactoryDefaults: () -> Void
     var onStartRecordingShortcut: (HotKeyAction) -> Void
     var onCancelRecordingShortcut: () -> Void
@@ -294,6 +304,52 @@ struct BLEUnlockSettingsView: View {
                 )
             }
 
+            // Quick one-click scenario presets
+            let activePreset = ProximityPreset.matching(
+                unlockEnabled: store.unlockEnabled,
+                unlockRSSI: store.unlockRSSI,
+                lockEnabled: store.lockEnabled,
+                lockRSSI: store.lockRSSI,
+                lockDelay: store.lockDelay
+            )
+            HStack(spacing: 6) {
+                Text(t("ui_preset_row_title"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 4)
+                ForEach(ProximityPreset.allCases) { preset in
+                    let isSelected = activePreset == preset
+                    Button(action: { store.toggleProximityPreset(preset) }) {
+                        HStack(spacing: 3) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            Text(presetTitle(preset))
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundColor(isSelected ? .white : .primary.opacity(0.85))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(isSelected ? Color.accentColor : Color.primary.opacity(0.07))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(isSelected ? presetTooltip(preset) + "\n" + t("ui_preset_cancel_tip") : presetTooltip(preset))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+
             // Unlock card
             SettingsCard(title: t("unlock_settings")) {
                 toggleRow(
@@ -382,7 +438,7 @@ struct BLEUnlockSettingsView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -402,7 +458,7 @@ struct BLEUnlockSettingsView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -416,10 +472,14 @@ struct BLEUnlockSettingsView: View {
                             .foregroundColor(.secondary)
                     }
                     Spacer(minLength: 6)
-                    Button(t("ui_calib_wizard_open_btn")) {
+                    Button(action: {
                         onOpenCalibrationWizard()
+                    }) {
+                        Text(t("ui_calib_wizard_open_btn"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -451,7 +511,7 @@ struct BLEUnlockSettingsView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -495,7 +555,7 @@ struct BLEUnlockSettingsView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -521,7 +581,7 @@ struct BLEUnlockSettingsView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -594,7 +654,7 @@ struct BLEUnlockSettingsView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 152)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -619,7 +679,7 @@ struct BLEUnlockSettingsView: View {
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 84)
+                        .frame(width: AppPickerWidth.standard)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -666,11 +726,32 @@ struct BLEUnlockSettingsView: View {
                 }
             }
 
+            let behaviorControlWidth: CGFloat = AppPickerWidth.standard
             SettingsCard(title: t("ui_lock_behavior")) {
-                toggleRow(
-                    title: NSLocalizedString("prevent_lock_while_active", value: "Prevent Locking While Mac Is in Use", comment: ""),
-                    isOn: Binding(get: { store.preventLockWhileActive }, set: { store.setPreventLockWhileActive($0) })
-                )
+                HStack(spacing: 8) {
+                    Text(NSLocalizedString("prevent_lock_while_active", value: "Prevent Locking While Mac Is in Use", comment: ""))
+                        .font(.system(size: 13))
+                    Spacer()
+                    if store.preventLockWhileActive {
+                        Picker("", selection: Binding(
+                            get: { store.userActivityGraceSeconds },
+                            set: { store.setUserActivityGraceSeconds($0) }
+                        )) {
+                            ForEach(UserActivityIdleGuard.supportedGraceOptions, id: \.self) { sec in
+                                Text("\(sec) " + t("seconds")).tag(sec)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: behaviorControlWidth)
+                    }
+                    Toggle("", isOn: Binding(get: { store.preventLockWhileActive }, set: { store.setPreventLockWhileActive($0) }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 SettingsRowDivider()
                 HStack(spacing: 8) {
                     Text(t("ui_prevent_lock_presentation"))
@@ -683,13 +764,47 @@ struct BLEUnlockSettingsView: View {
                             let count = store.ignoredAssertionProcesses.count
                             Text(count > 0 ? String(format: t("ui_assertion_whitelist_count"), count) : t("ui_assertion_whitelist_btn"))
                                 .font(.system(size: 11))
+                                .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
+                        .frame(width: behaviorControlWidth)
                     }
                     Toggle("", isOn: Binding(get: { store.preventLockDuringPresentation }, set: { store.setPreventLockDuringPresentation($0) }))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                SettingsRowDivider()
+                HStack(spacing: 8) {
+                    Text(t("ui_trusted_audio_title"))
+                        .font(.system(size: 13))
+                    Spacer()
+                    if store.trustedAudioGuardEnabled {
+                        Button(action: {
+                            onOpenTrustedAudio()
+                        }) {
+                            let count = store.trustedAudioDevices.count
+                            Text(count > 0 ? String(format: t("ui_trusted_audio_count_btn"), count) : t("ui_trusted_audio_config_btn"))
+                                .font(.system(size: 11))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.small)
+                        .frame(width: behaviorControlWidth)
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { store.trustedAudioGuardEnabled },
+                        set: { enabled in
+                            store.setTrustedAudioGuardEnabled(enabled)
+                            if enabled && store.trustedAudioDevices.isEmpty {
+                                onOpenTrustedAudio()
+                            }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -714,7 +829,7 @@ struct BLEUnlockSettingsView: View {
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 76)
+                        .frame(width: behaviorControlWidth)
                     }
                     Toggle("", isOn: Binding(get: { store.showPreLockCountdown }, set: { store.setShowPreLockCountdown($0) }))
                         .toggleStyle(.switch)
@@ -725,52 +840,88 @@ struct BLEUnlockSettingsView: View {
                 .padding(.vertical, 9)
                 if store.showPreLockCountdown {
                     SettingsRowDivider()
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(t("ui_prelock_snooze_duration"))
                             .font(.system(size: 13))
                         Spacer()
-                        Picker("", selection: Binding(
-                            get: { store.preLockSnoozeSeconds },
-                            set: { store.setPreLockSnoozeSeconds($0) }
-                        )) {
-                            Text("30 " + t("seconds")).tag(30)
-                            Text("1 " + t("minute")).tag(60)
-                            Text("5 " + t("minutes")).tag(300)
-                            Text("10 " + t("minutes")).tag(600)
+                        if store.preLockSnoozeSeconds > 0 {
+                            Picker("", selection: Binding(
+                                get: { store.preLockSnoozeSeconds },
+                                set: { store.setPreLockSnoozeSeconds($0) }
+                            )) {
+                                Text("30 " + t("seconds")).tag(30)
+                                Text("1 " + t("minute")).tag(60)
+                                Text("5 " + t("minutes")).tag(300)
+                                Text("10 " + t("minutes")).tag(600)
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(width: behaviorControlWidth)
                         }
-                        .labelsHidden()
+                        Toggle("", isOn: Binding(
+                            get: { store.preLockSnoozeSeconds > 0 },
+                            set: { store.setPreLockSnoozeEnabled($0) }
+                        ))
+                        .toggleStyle(.switch)
                         .controlSize(.small)
-                        .frame(width: 118)
+                        .labelsHidden()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                 }
                 SettingsRowDivider()
-                HStack {
+                HStack(spacing: 8) {
                     Text(t("ui_manual_lock_grace"))
                         .font(.system(size: 13))
                     Spacer()
-                    Picker("", selection: Binding(
-                        get: { store.manualLockGraceSeconds },
-                        set: { store.setManualLockGraceSeconds($0) }
-                    )) {
-                        Text(t("ui_threshold_off")).tag(0)
-                        Text("10 " + t("seconds")).tag(10)
-                        Text("15 " + t("seconds")).tag(15)
-                        Text("30 " + t("seconds")).tag(30)
-                        Text("1 " + t("minute")).tag(60)
+                    if store.manualLockGraceSeconds > 0 {
+                        Picker("", selection: Binding(
+                            get: { store.manualLockGraceSeconds },
+                            set: { store.setManualLockGraceSeconds($0) }
+                        )) {
+                            Text("10 " + t("seconds")).tag(10)
+                            Text("15 " + t("seconds")).tag(15)
+                            Text("30 " + t("seconds")).tag(30)
+                            Text("1 " + t("minute")).tag(60)
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: behaviorControlWidth)
                     }
-                    .labelsHidden()
+                    Toggle("", isOn: Binding(
+                        get: { store.manualLockGraceSeconds > 0 },
+                        set: { store.setManualLockGraceEnabled($0) }
+                    ))
+                    .toggleStyle(.switch)
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .labelsHidden()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 SettingsRowDivider()
-                toggleRow(
-                    title: t("pause_now_playing"),
-                    isOn: Binding(get: { store.pauseNowPlaying }, set: { store.setPauseNowPlaying($0) })
-                )
+                HStack(spacing: 8) {
+                    Text(t("pause_now_playing"))
+                        .font(.system(size: 13))
+                    Spacer()
+                    if store.pauseNowPlaying {
+                        Button(action: {
+                            onOpenMediaApps()
+                        }) {
+                            let count = store.enabledMediaApps.count
+                            Text(String(format: t("ui_media_apps_count_btn"), count))
+                                .font(.system(size: 11))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.small)
+                        .frame(width: behaviorControlWidth)
+                    }
+                    Toggle("", isOn: Binding(get: { store.pauseNowPlaying }, set: { store.setPauseNowPlaying($0) }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 SettingsRowDivider()
                 toggleRow(
                     title: t("ui_mute_audio_on_lock"),
@@ -877,7 +1028,7 @@ struct BLEUnlockSettingsView: View {
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 82)
+                        .frame(width: AppPickerWidth.compact)
                         Toggle("", isOn: Binding(
                             get: { rule.enabled },
                             set: { store.setAppLockGuardRuleEnabled(id: rule.id, enabled: $0) }
@@ -982,7 +1133,12 @@ struct BLEUnlockSettingsView: View {
                             .controlSize(.small)
                             .disabled(testingSnapshot)
 
-                            Button(String(format: t("ui_intruder_open_folder"), store.intruderSnapshotCount)) {
+                            Button(String(format: t("ui_intruder_gallery_btn"), store.intruderSnapshotCount)) {
+                                onOpenIntruderGallery()
+                            }
+                            .controlSize(.small)
+
+                            Button(t("ui_status_reveal_btn")) {
                                 store.openIntruderSnapshotsFolder()
                             }
                             .controlSize(.small)
@@ -1028,6 +1184,48 @@ struct BLEUnlockSettingsView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
+
+                SettingsRowDivider()
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("ui_antitamper_alarm_toggle"))
+                            .font(.system(size: 13))
+                        Text(t("ui_antitamper_alarm_caption"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { store.antiTamperPlayAlarmSound },
+                        set: { store.setAntiTamperPlayAlarmSound($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+
+                SettingsRowDivider()
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("ui_antitamper_relock_toggle"))
+                            .font(.system(size: 13))
+                        Text(t("ui_antitamper_relock_caption"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { store.antiTamperRelockOnIntruder },
+                        set: { store.setAntiTamperRelockOnIntruder($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
             }
 
             SettingsCard(title: t("ui_custom_script_section")) {
@@ -1056,10 +1254,14 @@ struct BLEUnlockSettingsView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Button(t("ui_manage_ellipsis")) {
+                    Button(action: {
                         onOpenScriptsManager()
+                    }) {
+                        Text(t("ui_manage_ellipsis"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                     Toggle("", isOn: Binding(get: { store.customScriptEnabled }, set: { enabled in
                         store.setCustomScriptEnabled(enabled)
                     }))
@@ -1102,10 +1304,14 @@ struct BLEUnlockSettingsView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Button(t("ui_manage_ellipsis")) {
+                    Button(action: {
                         onOpenNotificationsManager()
+                    }) {
+                        Text(t("ui_manage_ellipsis"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                     Toggle("", isOn: Binding(get: { store.eventNotificationsEnabled }, set: { enabled in
                         store.setEventNotificationsEnabled(enabled)
                     }))
@@ -1116,6 +1322,22 @@ struct BLEUnlockSettingsView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
             }
+        }
+    }
+
+    private func presetTitle(_ preset: ProximityPreset) -> String {
+        switch preset {
+        case .office: return t("ui_preset_office")
+        case .home: return t("ui_preset_home")
+        case .highSecurity: return t("ui_preset_high_security")
+        }
+    }
+
+    private func presetTooltip(_ preset: ProximityPreset) -> String {
+        switch preset {
+        case .office: return t("ui_preset_office_tip")
+        case .home: return t("ui_preset_home_tip")
+        case .highSecurity: return t("ui_preset_high_security_tip")
         }
     }
 
@@ -1226,7 +1448,7 @@ struct BLEUnlockSettingsView: View {
                     .padding(.trailing, 2)
                 }
             }
-            .frame(width: 118, height: 24)
+            .frame(width: AppPickerWidth.standard, height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
@@ -1392,7 +1614,7 @@ struct BLEUnlockSettingsView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1418,7 +1640,7 @@ struct BLEUnlockSettingsView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
-                    .frame(width: 118)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1440,10 +1662,14 @@ struct BLEUnlockSettingsView: View {
                         .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Button(t("ui_manage_ellipsis")) {
+                    Button(action: {
                         onOpenActivityHistory()
+                    }) {
+                        Text(t("ui_manage_ellipsis"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1457,10 +1683,14 @@ struct BLEUnlockSettingsView: View {
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Button(t("ui_view_ellipsis")) {
+                    Button(action: {
                         onOpenLogs()
+                    }) {
+                        Text(t("ui_view_ellipsis"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1474,10 +1704,14 @@ struct BLEUnlockSettingsView: View {
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Button(t("ui_url_scheme_view_btn")) {
+                    Button(action: {
                         onOpenURLSchemeGuide()
+                    }) {
+                        Text(t("ui_url_scheme_view_btn"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1514,64 +1748,21 @@ struct BLEUnlockSettingsView: View {
             ) {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(t("ui_config_backup_row"))
+                        Text(t("ui_backup_center_title"))
                             .font(.system(size: 13))
-                        Text(t("ui_config_backup_caption"))
+                        Text(t("ui_backup_center_subtitle"))
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Button(t("ui_webdav_short")) {
+                    Button(action: {
                         onOpenWebDAV()
+                    }) {
+                        Text(t("ui_manage_ellipsis"))
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
-                    Button(t("ui_export_short")) {
-                        store.exportConfigurationJSON()
-                    }
-                    .controlSize(.small)
-                    Button(t("ui_import_short")) {
-                        store.importConfigurationJSON()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                SettingsRowDivider()
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(t("ui_icloud_sync_row"))
-                            .font(.system(size: 13))
-                        Text(store.localSyncFolderPath.isEmpty
-                             ? t("ui_icloud_sync_caption")
-                             : (store.localSyncFolderPath as NSString).abbreviatingWithTildeInPath)
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer()
-                    Button(t("ui_icloud_sync_choose_btn")) {
-                        store.chooseLocalSyncBackupFolder()
-                    }
-                    .controlSize(.small)
-                    if !store.localSyncFolderPath.isEmpty {
-                        Button(t("ui_icloud_sync_backup_btn")) {
-                            store.backupToLocalSyncFolder()
-                        }
-                        .controlSize(.small)
-                        Button(t("ui_icloud_sync_restore_btn")) {
-                            store.restoreFromLocalSyncFolder()
-                        }
-                        .controlSize(.small)
-                    }
-                    Toggle("", isOn: Binding(
-                        get: { store.localSyncAutoBackupEnabled },
-                        set: { store.setLocalSyncAutoBackupEnabled($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .help(t("ui_icloud_sync_auto_help"))
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1616,8 +1807,10 @@ struct BLEUnlockSettingsView: View {
                     }) {
                         Text(t("ui_factory_reset_btn"))
                             .foregroundColor(.red)
+                            .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)

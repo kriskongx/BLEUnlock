@@ -79,9 +79,13 @@ final class BLEUnlockUIStore: ObservableObject {
 
     // Behavior settings
     @Published var preventLockWhileActive: Bool = false
+    @Published var userActivityGraceSeconds: Int = UserActivityIdleGuard.defaultGraceSeconds
     @Published var preventLockDuringPresentation: Bool = false
     @Published var ignoredAssertionProcesses: [String] = []
     @Published var preventLockDuringCall: Bool = false
+    @Published var trustedAudioGuardEnabled: Bool = false
+    @Published var trustedAudioDevices: [String] = []
+    @Published var connectedAudioDevices: [String] = []
     @Published var autoLockSchedule: AutoLockSchedule = .defaultSchedule
     @Published var showPreLockCountdown: Bool = true
     @Published var preLockCountdownSeconds: Int = 3
@@ -93,6 +97,7 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var adaptiveUnlockFallback: Bool = false
     @Published var adaptiveWatchFallbackSeconds: Int = AdaptiveUnlockPolicy.defaultFallbackDelaySeconds
     @Published var pauseNowPlaying: Bool = false
+    @Published var enabledMediaApps: Set<ManagedMediaApp> = ManagedMediaApp.defaultEnabled
     @Published var muteAudioOnLock: Bool = false
     @Published var useScreensaver: Bool = false
     @Published var sleepDisplay: Bool = false
@@ -116,9 +121,10 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var intruderSnapshotEnabled: Bool = false
     @Published var intruderSnapshotSendToNotifications: Bool = true
     @Published var intruderSnapshotCount: Int = 0
+    @Published var antiTamperPlayAlarmSound: Bool = false
+    @Published var antiTamperRelockOnIntruder: Bool = false
     @Published var powerUnplugAlertEnabled: Bool = false
     @Published var externalStatusExportEnabled: Bool = true
-    @Published var externalStatusFilePath: String = ""
     @Published var wifiProfiles: [WiFiProfile] = []
     @Published var activeWiFiProfileName: String? = nil
     @Published var connectedDisplayNames: [String] = []
@@ -126,6 +132,7 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var localSyncAutoBackupEnabled: Bool = false
     @Published var passwordBreakerTripped: Bool = false
     @Published var activeLockBlockerHint: String? = nil
+    @Published var falseLockSuggestion: FalseLockSuggestion? = nil
 
     // General settings
     @Published var passiveMode: Bool = false
@@ -176,6 +183,8 @@ final class BLEUnlockUIStore: ObservableObject {
 
     private var lastValidUnlockRSSI: Int = -60
     private var lastValidLockRSSI: Int = -80
+    private var lastValidPreLockSnoozeSeconds: Int = 60
+    private var lastValidManualLockGraceSeconds: Int = 15
     private var lastRefreshTime: TimeInterval = 0
     private var lastPermissionCheckTime: TimeInterval = 0
     private var pendingRefreshWorkItem: DispatchWorkItem?
@@ -402,20 +411,28 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.signalTimeout, to: Int(ble.signalTimeout))
 
         setIfChanged(\.preventLockWhileActive, to: app.prefs.bool(forKey: "preventLockWhileActive"))
+        setIfChanged(\.userActivityGraceSeconds, to: app.userActivityGraceSeconds())
         setIfChanged(\.preventLockDuringPresentation, to: app.prefs.bool(forKey: "preventLockDuringPresentation"))
         setIfChanged(\.ignoredAssertionProcesses, to: app.ignoredAssertionProcesses())
         setIfChanged(\.preventLockDuringCall, to: app.isPreventLockDuringCallEnabled())
+        setIfChanged(\.trustedAudioGuardEnabled, to: app.isTrustedAudioGuardEnabled())
+        setIfChanged(\.trustedAudioDevices, to: app.trustedAudioDevices())
         setIfChanged(\.autoLockSchedule, to: app.autoLockSchedule())
         setIfChanged(\.showPreLockCountdown, to: app.isPreLockCountdownEnabled())
         setIfChanged(\.preLockCountdownSeconds, to: app.preLockCountdownSeconds())
-        setIfChanged(\.preLockSnoozeSeconds, to: app.preLockSnoozeSeconds())
-        setIfChanged(\.manualLockGraceSeconds, to: app.manualLockGraceSeconds())
+        let snooze = app.preLockSnoozeSeconds()
+        setIfChanged(\.preLockSnoozeSeconds, to: snooze)
+        if snooze > 0 { lastValidPreLockSnoozeSeconds = snooze }
+        let manualGrace = app.manualLockGraceSeconds()
+        setIfChanged(\.manualLockGraceSeconds, to: manualGrace)
+        if manualGrace > 0 { lastValidManualLockGraceSeconds = manualGrace }
         setIfChanged(\.wakeOnProximity, to: app.prefs.bool(forKey: "wakeOnProximity"))
         setIfChanged(\.wakeWithoutUnlocking, to: app.prefs.bool(forKey: "wakeWithoutUnlocking"))
         setIfChanged(\.triggerWatchUnlock, to: app.prefs.bool(forKey: "triggerWatchUnlock"))
         setIfChanged(\.adaptiveUnlockFallback, to: app.prefs.bool(forKey: adaptiveUnlockFallbackKey))
         setIfChanged(\.adaptiveWatchFallbackSeconds, to: app.adaptiveWatchFallbackSeconds())
         setIfChanged(\.pauseNowPlaying, to: app.prefs.bool(forKey: "pauseItunes"))
+        setIfChanged(\.enabledMediaApps, to: app.enabledMediaApps())
         setIfChanged(\.muteAudioOnLock, to: app.isMuteAudioOnLockEnabled())
         setIfChanged(\.useScreensaver, to: app.prefs.bool(forKey: "screensaver"))
         setIfChanged(\.sleepDisplay, to: app.prefs.bool(forKey: "sleepDisplay"))
@@ -438,9 +455,10 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.intruderSnapshotEnabled, to: app.isIntruderSnapshotEnabled())
         setIfChanged(\.intruderSnapshotSendToNotifications, to: app.isIntruderSnapshotSendToNotificationsEnabled())
         setIfChanged(\.intruderSnapshotCount, to: app.intruderSnapshotCount())
+        setIfChanged(\.antiTamperPlayAlarmSound, to: app.isAntiTamperPlayAlarmSoundEnabled())
+        setIfChanged(\.antiTamperRelockOnIntruder, to: app.isAntiTamperRelockOnIntruderEnabled())
         setIfChanged(\.powerUnplugAlertEnabled, to: app.isPowerUnplugAlertEnabled())
         setIfChanged(\.externalStatusExportEnabled, to: app.isExternalStatusExportEnabled())
-        setIfChanged(\.externalStatusFilePath, to: app.externalStatusFileURL()?.path ?? "")
         setIfChanged(\.wifiProfiles, to: app.wifiProfiles())
         setIfChanged(\.activeWiFiProfileName, to: app.activeWiFiProfileName)
 
@@ -455,6 +473,7 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.localSyncFolderPath, to: app.localSyncBackupFolderPath())
         setIfChanged(\.localSyncAutoBackupEnabled, to: app.isLocalSyncAutoBackupEnabled())
         setIfChanged(\.passwordBreakerTripped, to: app.passwordUnlockBreaker.isTripped)
+        setIfChanged(\.falseLockSuggestion, to: app.currentFalseLockSuggestion())
 
         setIfChanged(\.autoLockPaused, to: app.autoLockPaused)
         setIfChanged(\.remainingPauseMinutes, to: app.remainingPauseMinutes())
@@ -482,8 +501,11 @@ final class BLEUnlockUIStore: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastPermissionCheckTime >= 1.5 || lastPermissionCheckTime == 0 {
             refreshPermissionsNow()
+            setIfChanged(\.connectedAudioDevices, to: SystemContextDetector.connectedAudioOutputDeviceNames())
             var blocker: String? = nil
-            if let rule = app.activeAppLockGuardRule() {
+            if let audioDev = app.activeTrustedAudioDeviceName() {
+                blocker = String(format: t("ui_popover_status_audio_guard"), audioDev)
+            } else if let rule = app.activeAppLockGuardRule() {
                 blocker = String(format: t("ui_popover_status_app_guard"), rule.appName)
             } else if app.isPreventLockDuringCallEnabled(), let media = app.activeCallMediaDescription() {
                 blocker = String(format: t("ui_popover_status_call"), media)
@@ -549,13 +571,23 @@ final class BLEUnlockUIStore: ObservableObject {
     }
 
     func setPreLockSnoozeSeconds(_ seconds: Int) {
+        if seconds > 0 { lastValidPreLockSnoozeSeconds = seconds }
         appDelegate?.setPreLockSnoozeSeconds(seconds)
         refreshNow()
     }
 
+    func setPreLockSnoozeEnabled(_ enabled: Bool) {
+        setPreLockSnoozeSeconds(enabled ? lastValidPreLockSnoozeSeconds : 0)
+    }
+
     func setManualLockGraceSeconds(_ seconds: Int) {
+        if seconds > 0 { lastValidManualLockGraceSeconds = seconds }
         appDelegate?.setManualLockGraceSeconds(seconds)
         refreshNow()
+    }
+
+    func setManualLockGraceEnabled(_ enabled: Bool) {
+        setManualLockGraceSeconds(enabled ? lastValidManualLockGraceSeconds : 0)
     }
 
     func setPreventLockDuringCall(_ enabled: Bool) {
@@ -1223,6 +1255,78 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func setHotKeysSuspended(_ suspended: Bool) {
         appDelegate?.hotKeyManager.setSuspended(suspended)
+    }
+
+    func setUserActivityGraceSeconds(_ seconds: Int) {
+        appDelegate?.setUserActivityGraceSeconds(seconds)
+        refreshNow()
+    }
+
+    func setTrustedAudioGuardEnabled(_ enabled: Bool) {
+        appDelegate?.setTrustedAudioGuardEnabled(enabled)
+        refreshNow()
+    }
+
+    func refreshConnectedAudioDevices() {
+        setIfChanged(\.connectedAudioDevices, to: SystemContextDetector.connectedAudioOutputDeviceNames())
+    }
+
+    func toggleTrustedAudioDevice(_ name: String) {
+        appDelegate?.toggleTrustedAudioDevice(name)
+        refreshNow()
+    }
+
+    func removeTrustedAudioDevice(_ name: String) {
+        appDelegate?.removeTrustedAudioDevice(name)
+        refreshNow()
+    }
+
+    func setMediaAppEnabled(_ app: ManagedMediaApp, enabled: Bool) {
+        appDelegate?.setMediaAppEnabled(app, enabled: enabled)
+        refreshNow()
+    }
+
+    func resetEnabledMediaApps() {
+        appDelegate?.setEnabledMediaApps(ManagedMediaApp.defaultEnabled)
+        refreshNow()
+    }
+
+    func isMediaAppInstalled(_ app: ManagedMediaApp) -> Bool {
+        appDelegate?.isMediaAppInstalled(app) ?? false
+    }
+
+    func setAntiTamperPlayAlarmSound(_ enabled: Bool) {
+        appDelegate?.setAntiTamperPlayAlarmSound(enabled)
+        refreshNow()
+    }
+
+    func setAntiTamperRelockOnIntruder(_ enabled: Bool) {
+        appDelegate?.setAntiTamperRelockOnIntruder(enabled)
+        refreshNow()
+    }
+
+    func listIntruderSnapshots() -> [IntruderSnapshotFile] {
+        appDelegate?.listIntruderSnapshots() ?? []
+    }
+
+    func deleteIntruderSnapshot(url: URL) {
+        appDelegate?.deleteIntruderSnapshot(url: url)
+        refreshNow()
+    }
+
+    func applyFalseLockRelaxation() {
+        appDelegate?.applyFalseLockRelaxation()
+        refreshNow()
+    }
+
+    func dismissFalseLockSuggestion() {
+        appDelegate?.dismissFalseLockSuggestion()
+        refreshNow()
+    }
+
+    func toggleProximityPreset(_ preset: ProximityPreset) {
+        appDelegate?.toggleProximityPreset(preset)
+        refreshNow()
     }
 }
 
