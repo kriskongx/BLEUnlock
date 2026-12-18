@@ -485,6 +485,18 @@ struct FeatureTests {
         let adaptiveDiffs = BackupDiffBuilder.diff(current: cfgB, incoming: cfgC)
         expect(adaptiveDiffs.count == 1 && adaptiveDiffs.first?.field == "Unlock Mode",
                "BackupDiffBuilder should detect appleWatch -> adaptive mode change")
+        var cfgD = cfgC
+        cfgD.preventLockWhileActive = true
+        cfgD.userActivityGraceSeconds = 60
+        cfgD.trustedAudioGuardEnabled = true
+        cfgD.trustedAudioDevices = ["AirPods Pro"]
+        cfgD.pauseNowPlaying = true
+        cfgD.enabledMediaApps = ["music", "spotify"]
+        cfgD.antiTamperPlayAlarmSound = true
+        cfgD.antiTamperRelockOnIntruder = true
+        let extendedDiffs = BackupDiffBuilder.diff(current: cfgC, incoming: cfgD)
+        expect(extendedDiffs.count == 5,
+               "BackupDiffBuilder should detect idle grace, trusted audio, media apps, alarm sound, and auto-relock changes")
 
         // 22. ANSITextCleaner OSC & CR progress overwrite edge cases
         let progressRaw = "Loading 10%\rLoading 50%\rLoading 100%\n\u{1B}]0;WindowTitle\u{07}Ready"
@@ -793,6 +805,97 @@ struct FeatureTests {
                "Closed laptop lid docked to an external display must still allow unlock")
         expect(!ClamshellUnlockGuard.shouldSkipUnlock(clamshellClosed: false, hasExternalDisplay: false),
                "Open laptop lid must allow unlock normally")
+
+        // 36. UserActivityIdleGuard policy
+        expect(UserActivityIdleGuard.effectiveThreshold(graceSeconds: 30, lockDelay: 5) == 30,
+               "Effective idle threshold should use graceSeconds when larger than lockDelay")
+        expect(UserActivityIdleGuard.effectiveThreshold(graceSeconds: 15, lockDelay: 60) == 60,
+               "Effective idle threshold should never be shorter than lockDelay")
+        expect(UserActivityIdleGuard.shouldDeferLock(enabled: true, idleSeconds: 12, graceSeconds: 30, lockDelay: 5),
+               "Active user within 30s grace must defer automatic lock")
+        expect(!UserActivityIdleGuard.shouldDeferLock(enabled: true, idleSeconds: 35, graceSeconds: 30, lockDelay: 5),
+               "Idle user past 30s grace must allow automatic lock")
+        expect(!UserActivityIdleGuard.shouldDeferLock(enabled: false, idleSeconds: 1, graceSeconds: 30, lockDelay: 5),
+               "Disabled activity guard must not defer automatic lock")
+
+        // 37. FalseLockAdvisor rolling suggestion & dismiss cooldown
+        var advisor = FalseLockAdvisor(rollingWindowSeconds: 3600, triggerThresholdCount: 2, quickManualUnlockWindowSeconds: 15, dismissCooldownSeconds: 3600)
+        advisor.recordCountdownCanceled(at: 100, rssi: -74)
+        expect(advisor.suggestion(now: 120, currentLockRSSI: -70) == nil,
+               "Single false-lock sample must not trigger suggestion yet")
+        advisor.recordManualUnlock(at: 150, secondsSinceAutoLock: 45, rssi: -72)
+        expect(advisor.suggestion(now: 160, currentLockRSSI: -70) == nil,
+               "Manual unlock after 45s (>15s window) must not count as a false lock")
+        advisor.recordManualUnlock(at: 200, secondsSinceAutoLock: 8, rssi: -76)
+        let sugg = advisor.suggestion(now: 210, currentLockRSSI: -70)
+        expect(sugg != nil && sugg!.eventCount == 2 && sugg!.recommendedLockRSSI == -75 && sugg!.medianRSSI == -74,
+               "Two false-lock signals should suggest relaxing lockRSSI by 5 dBm with median RSSI")
+        advisor.dismiss(at: 220)
+        expect(advisor.suggestion(now: 230, currentLockRSSI: -70) == nil,
+               "Dismissed advisor must stay silent during cooldown")
+
+        // 38. Extended Context Profile (audio devices, schedule window, on-enter script)
+        let scriptID = UUID()
+        let audioScheduleProfile = WiFiProfile(
+            name: "WorkHeadphones",
+            ssids: [],
+            displayNames: [],
+            audioDeviceNames: ["AirPods Pro"],
+            powerRequirement: .any,
+            schedule: AutoLockSchedule(enabled: true, startHour: 9, startMinute: 0, endHour: 18, endMinute: 0, activeWeekdays: [2, 3, 4, 5, 6]),
+            onEnterScriptID: scriptID,
+            unlockRSSI: -60,
+            lockRSSI: -80,
+            lockDelay: 10
+        )
+        var profileCal = Calendar(identifier: .gregorian)
+        profileCal.timeZone = TimeZone.current
+        let profileNoon = profileCal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12, minute: 0))!
+        let profileNight = profileCal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 21, minute: 0))!
+        expect(audioScheduleProfile.matches(ssid: "", connectedDisplays: [], connectedAudioDevices: ["MacBook Pro Speakers", "AirPods Pro"], onACPower: Bool?.none, date: profileNoon),
+               "Profile with audio device + schedule should match inside schedule when AirPods Pro connected")
+        expect(!audioScheduleProfile.matches(ssid: "", connectedDisplays: [], connectedAudioDevices: ["AirPods Pro"], onACPower: Bool?.none, date: profileNight),
+               "Profile with schedule must not match outside active hours")
+        expect(!audioScheduleProfile.matches(ssid: "", connectedDisplays: [], connectedAudioDevices: ["MacBook Pro Speakers"], onACPower: Bool?.none, date: profileNoon),
+               "Profile with audio device must not match when required audio device is disconnected")
+        if let encodedProfile = try? JSONEncoder().encode(audioScheduleProfile),
+           let decodedProfile = try? JSONDecoder().decode(WiFiProfile.self, from: encodedProfile) {
+            expect(decodedProfile.audioDeviceNames == ["AirPods Pro"] && decodedProfile.onEnterScriptID == scriptID && decodedProfile.schedule?.enabled == true,
+                   "Extended WiFiProfile fields must round-trip cleanly through Codable")
+        } else {
+            expect(false, "Extended WiFiProfile Codable round-trip failed")
+        }
+
+        // 39. One-click ProximityPreset matching & security invariants
+        expect(ProximityPreset.matching(unlockEnabled: true, unlockRSSI: -60, lockEnabled: true, lockRSSI: -78, lockDelay: 5) == .office,
+               "Office preset parameters should match .office")
+        expect(ProximityPreset.matching(unlockEnabled: true, unlockRSSI: -68, lockEnabled: true, lockRSSI: -88, lockDelay: 15) == .home,
+               "Home preset parameters should match .home")
+        expect(ProximityPreset.matching(unlockEnabled: false, unlockRSSI: -100, lockEnabled: true, lockRSSI: -70, lockDelay: 2) == .highSecurity,
+               "High security preset should disable unlock and match .highSecurity")
+        expect(ProximityPreset.matching(unlockEnabled: true, unlockRSSI: -55, lockEnabled: true, lockRSSI: -75, lockDelay: 5) == nil,
+               "Custom thresholds must not falsely match a built-in preset")
+        let stdSnap = PrePresetSnapshot.standardDefault
+        expect(ProximityPreset.matching(unlockEnabled: stdSnap.unlockRSSI != -100, unlockRSSI: stdSnap.unlockRSSI, lockEnabled: stdSnap.lockRSSI != -100, lockRSSI: stdSnap.lockRSSI, lockDelay: stdSnap.lockDelay) == nil,
+               "PrePresetSnapshot.standardDefault must never match a built-in preset so canceling always unchecks")
+        if let snapData = try? JSONEncoder().encode(stdSnap),
+           let decodedSnap = try? JSONDecoder().decode(PrePresetSnapshot.self, from: snapData) {
+            expect(decodedSnap == stdSnap, "PrePresetSnapshot must round-trip cleanly through Codable")
+        } else {
+            expect(false, "PrePresetSnapshot Codable round-trip failed")
+        }
+
+        // 40. IntruderAlertPolicy (High-Security / Lock-Only & Wake-Only away protection)
+        expect(!IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: false, autoUnlockEnabled: true, unlockMode: .adaptive, deviceNearby: false, onlyWhenAway: true),
+               "Must not trigger intruder alert when no devices are monitored")
+        expect(IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: true, autoUnlockEnabled: false, unlockMode: .wakeOnly, deviceNearby: false, onlyWhenAway: true),
+               "High-Security / Lock-Only mode must still trigger intruder anti-tamper when away")
+        expect(!IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: true, autoUnlockEnabled: false, unlockMode: .wakeOnly, deviceNearby: true, onlyWhenAway: false),
+               "Lock-Only / Wake-Only mode must not false-alarm when user unlocks manually while nearby")
+        expect(!IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: true, autoUnlockEnabled: true, unlockMode: .adaptive, deviceNearby: true, onlyWhenAway: true),
+               "When onlyWhenAway is enabled and device is nearby, manual/Watch unlock must not alert")
+        expect(IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: true, autoUnlockEnabled: true, unlockMode: .adaptive, deviceNearby: true, onlyWhenAway: false),
+               "When onlyWhenAway is disabled and auto-unlock is active, manual unlock nearby should alert")
 
         print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, updater, and calibration checks")
     }
