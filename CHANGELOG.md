@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.19.0] - 2026-12-18
+
+### Added
+
+- **One-Click Toggleable Scenario Presets**: Add **Office**, **Home**, and **Lock Only** quick presets in Proximity settings with automatic pre-preset snapshot restore — click an active preset again to uncheck it and revert to your previous custom configuration.
+- **One-Click Lock & Unlock Health Check**: Add a live diagnostic checklist banner in the Diagnostics window inspecting Bluetooth, Accessibility, Keychain silent access, stored password, password circuit breaker, pause state, and clamshell state, with inline one-click fix actions.
+- **Configurable Input Idle Grace & False-Lock Self-Awareness**: Upgrade keyboard/mouse lock protection with configurable `15s / 30s / 60s / 120s` grace durations and countdown auto-abort on resumed input; automatically surface a dismissible suggestion banner in the popover with one-click `-5 dBm` threshold relaxation after repeated canceled countdowns or rapid manual unlocks.
+- **Trusted Audio / Peripheral Lock Guard & 10-App Media Control**: Defer automatic locking while chosen CoreAudio output devices (e.g., AirPods, USB DAC, Display Audio) are connected; expand Pause "Now Playing" to 10 media players and browsers (Music, Apple TV, QuickTime, Spotify, VLC, Safari, Chrome, Arc, Edge, Brave) with a dedicated picker dialog.
+- **In-App Intruder Snapshot Gallery & Active Anti-Tamper Response**: Browse, reveal, and delete captured intruder snapshots inside BLEUnlock (with asynchronous background thumbnail caching), plus optional audible alarm alerts and 2-second automatic re-lock on unauthorized away unlocks.
+- **Richer Context Profiles & Native AppIntents**: Trigger context profiles by connected audio devices, time schedules, and automatic enter scripts; add dynamic Shortcuts dropdown entities for Context Profiles and Custom Scripts alongside **Toggle Passive Scan Mode**, **Run Custom Script**, and **Backup Configuration** intents.
+
+### Fixed
+
+- **Anti-Tamper Protection in High-Security / Lock-Only Mode**: Evaluate intruder alerts via `IntruderAlertPolicy` so away unlocks still trigger snapshots, alarm sounds, auto-relock, and notifications/scripts even when automatic BLE unlock is disabled or set to Wake Only, and guard against quick unlock/re-lock races.
+- **Context Profile Auto-Monitoring & Editor Validation**: Run the context-profile monitor timer for profiles triggered solely by audio devices, external displays, power state, or time schedules (not only Wi-Fi SSIDs); default new profile schedules to all 7 days instead of weekdays-only; clamp profile sliders so `lockRSSI <= unlockRSSI`.
+- **Non-Blocking Media Permissions, Toggle Memory & Restore Hygiene**: Run macOS Automation permission prompts off the main thread with localized setup guidance, remember the previously chosen duration when toggling Pre-Lock Snooze or Manual-Lock Grace off and back on, avoid stopping BLE scan while onboarding and calibration windows overlap, clear stale preset snapshots on backup restore, and include all new settings in the pre-restore diff preview.
+
+### Changed
+
+- **Cleaner Settings & Unified Control Alignment**: Consolidate local JSON export/import, iCloud/sync folder backup, and WebDAV cloud sync into a single 2-tab **Backup & Sync** center; move media players and trusted audio lists into modal dialogs; add independent toggles for Snooze, Manual-Lock Grace, and Trusted Audio Guard; standardize dropdown and action button widths (`118pt`) across all tabs; remove the redundant live status card from the URL Scheme guide.
+- **Automated Release Notes & Updated Documentation**: Automatically extract `CHANGELOG.md` sections and append `**Full Changelog**` compare links in `.github/workflows/release.yml`, rewrite bilingual `README.md` / `README.cn.md` (removing outdated `README.ja.md`), and expand verification to 309 unit tests plus 761 synchronized English & Simplified Chinese localization keys with zero compiler warnings.
+
 ## [1.18.0] - 2026-12-17
 
 ### Added
@@ -82,6 +104,7 @@ Based on the upstream [Skyearn/BLEUnlock v1.14.6 release].
 - In-app update checks and release links now point to `kriskongx/BLEUnlock`.
 - Local version detection ignores Git tags that do not represent versions.
 
+[1.19.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.19.0
 [1.18.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.18.0
 [1.17.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.17.0
 [1.16.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.16.0
