@@ -46,6 +46,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+          fetch-depth: 0
 
       - name: Build Release App
         run: |
@@ -91,21 +92,83 @@ jobs:
           (cd "${DEST_DIR}" && shasum -a 256 "BLEUnlock-${RELEASE_TAG}.dmg" > "BLEUnlock-${RELEASE_TAG}.dmg.sha256")
 
 
+      - name: Prepare Release Notes from CHANGELOG
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          ver = tag[1:] if tag.startswith("v") else tag
+          repo = os.environ["GITHUB_REPOSITORY"]
+          notes_out = Path(os.environ["RUNNER_TEMP"]) / "release_notes.md"
+
+          changelog_path = Path("CHANGELOG.md")
+          if not changelog_path.exists():
+              raise SystemExit(0)
+
+          changelog = changelog_path.read_text(encoding="utf-8")
+          ref_links = dict(re.findall(r'^\[([^\]]+)\]:\s*(\S+)\s*$', changelog, re.M))
+          pattern = rf'^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|^\[|\Z)'
+          match = re.search(pattern, changelog, re.M | re.S)
+          if not match:
+              print(f"No CHANGELOG.md section found for {ver}; will fall back to --generate-notes")
+              raise SystemExit(0)
+
+          body = match.group(1).strip()
+          body = re.sub(
+              r'\[([^\]]+)\](?!\()',
+              lambda m: f"[{m.group(1)}]({ref_links[m.group(1)]})" if m.group(1) in ref_links else m.group(0),
+              body,
+          )
+
+          tags_raw = subprocess.check_output(["git", "tag", "--sort=-v:refname"], text=True).splitlines()
+          version_tags = [t.strip() for t in tags_raw if re.match(r'^v?\d+\.\d+\.\d+$', t.strip())]
+          prev_tag = None
+          if tag in version_tags:
+              idx = version_tags.index(tag)
+              if idx + 1 < len(version_tags):
+                  prev_tag = version_tags[idx + 1]
+          elif version_tags:
+              prev_tag = version_tags[0]
+
+          if prev_tag:
+              body += f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}\n"
+          else:
+              body += "\n"
+
+          notes_out.write_text(body, encoding="utf-8")
+          print(f"Prepared release notes from CHANGELOG.md ({len(body)} chars, prev_tag={prev_tag})")
+          PY
+
       - name: Create or Update GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DMG_PATH="build/Build/Products/Release/BLEUnlock-${RELEASE_TAG}.dmg"
           SHA_PATH="build/Build/Products/Release/BLEUnlock-${RELEASE_TAG}.dmg.sha256"
+          NOTES_PATH="${RUNNER_TEMP}/release_notes.md"
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${DMG_PATH}" "${SHA_PATH}" --clobber
-            gh release edit "${RELEASE_TAG}" --title "${RELEASE_TAG}"
+            if [ -f "${NOTES_PATH}" ]; then
+              gh release edit "${RELEASE_TAG}" --title "${RELEASE_TAG}" --notes-file "${NOTES_PATH}"
+            else
+              gh release edit "${RELEASE_TAG}" --title "${RELEASE_TAG}"
+            fi
           else
-            gh release create "${RELEASE_TAG}" \
-              "${DMG_PATH}" \
-              "${SHA_PATH}" \
-              --title "${RELEASE_TAG}" \
-              --generate-notes
+            if [ -f "${NOTES_PATH}" ]; then
+              gh release create "${RELEASE_TAG}" \
+                "${DMG_PATH}" \
+                "${SHA_PATH}" \
+                --title "${RELEASE_TAG}" \
+                --notes-file "${NOTES_PATH}"
+            else
+              gh release create "${RELEASE_TAG}" \
+                "${DMG_PATH}" \
+                "${SHA_PATH}" \
+                --title "${RELEASE_TAG}" \
+                --generate-notes
+            fi
           fi
 
       - name: Update Homebrew Tap
