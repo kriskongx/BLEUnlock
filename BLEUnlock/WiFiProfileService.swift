@@ -250,20 +250,43 @@ extension AppDelegate {
         }
     }
 
-    func activateManualWiFiProfile(name: String?) {
-        guard let name = name, !name.isEmpty else {
+    func updateBaseProfileSnapshotUnlockMode(flags: (wakeWithoutUnlocking: Bool, triggerWatchUnlock: Bool, adaptiveWatchFallback: Bool)) {
+        guard var snap = loadBaseProfileSnapshot() else { return }
+        snap.wakeWithoutUnlocking = flags.wakeWithoutUnlocking
+        snap.triggerWatchUnlock = flags.triggerWatchUnlock
+        snap.adaptiveUnlockFallback = flags.adaptiveWatchFallback
+        saveBaseProfileSnapshot(snap)
+    }
+
+    @discardableResult
+    func activateManualWiFiProfile(id: UUID?) -> Bool {
+        guard let id else {
             manualProfileOverrideID = nil
             suppressedAutoProfileSSID = currentWiFiSSID()
+            suppressedAutoProfileID = activeWiFiProfileID
             if activeWiFiProfileID != nil || loadBaseProfileSnapshot() != nil {
                 restoreBaseProfile(showToast: true)
             }
+            return true
+        }
+        guard let match = wifiProfiles().first(where: { $0.id == id }) else {
+            return false
+        }
+        let isNewSwitch = activeWiFiProfileID != match.id
+        suppressedAutoProfileSSID = nil
+        suppressedAutoProfileID = nil
+        manualProfileOverrideID = match.id
+        applyWiFiProfile(match, showToast: true, triggerOnEnterScript: isNewSwitch)
+        return true
+    }
+
+    func activateManualWiFiProfile(name: String?) {
+        guard let name = name, !name.isEmpty else {
+            _ = activateManualWiFiProfile(id: nil)
             return
         }
         if let match = wifiProfiles().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            let isNewSwitch = activeWiFiProfileID != match.id
-            suppressedAutoProfileSSID = nil
-            manualProfileOverrideID = match.id
-            applyWiFiProfile(match, showToast: true, triggerOnEnterScript: isNewSwitch)
+            _ = activateManualWiFiProfile(id: match.id)
         }
     }
 
@@ -288,26 +311,33 @@ extension AppDelegate {
         let connectedAudioDevices = SystemContextDetector.connectedAudioOutputDeviceNames()
         let onACPower = SystemContextDetector.isOnACPower()
         let nowDate = Date()
-        // Clear manual default suppression once user disconnects from or leaves that Wi-Fi
+        // Clear manual default suppression once user leaves that Wi-Fi or the suppressed profile stops matching.
         if let suppressed = suppressedAutoProfileSSID,
            suppressed.caseInsensitiveCompare(currentSSID) != .orderedSame {
             suppressedAutoProfileSSID = nil
+        }
+
+        let naturalMatch = profiles.first {
+            $0.matches(
+                ssid: currentSSID,
+                connectedDisplays: connectedDisplays,
+                connectedAudioDevices: connectedAudioDevices,
+                onACPower: onACPower,
+                date: nowDate
+            )
+        }
+        if let suppressedID = suppressedAutoProfileID, naturalMatch?.id != suppressedID {
+            suppressedAutoProfileID = nil
         }
 
         let matched: WiFiProfile?
         if let suppressed = suppressedAutoProfileSSID,
            suppressed.caseInsensitiveCompare(currentSSID) == .orderedSame {
             matched = nil
+        } else if let suppressedID = suppressedAutoProfileID, naturalMatch?.id == suppressedID {
+            matched = nil
         } else {
-            matched = profiles.first {
-                $0.matches(
-                    ssid: currentSSID,
-                    connectedDisplays: connectedDisplays,
-                    connectedAudioDevices: connectedAudioDevices,
-                    onACPower: onACPower,
-                    date: nowDate
-                )
-            }
+            matched = naturalMatch
         }
 
         if let profile = matched {
@@ -337,6 +367,7 @@ extension AppDelegate {
         suppressAutoBackupScheduling = true
         defer { suppressAutoBackupScheduling = false }
 
+        if activeWiFiProfileID != profile.id { startReplaySegment() }
         activeWiFiProfileID = profile.id
         activeWiFiProfileName = profile.name
         activeWiFiProfileSnapshot = profile
@@ -345,6 +376,12 @@ extension AppDelegate {
         setLockDelayValue(profile.lockDelay)
         if let modeRaw = profile.unlockModeRaw, let mode = ProximityUnlockMode(rawValue: modeRaw) {
             setProximityUnlockMode(mode)
+        } else if let snap = loadBaseProfileSnapshot() {
+            // Switching from a profile with an unlock-mode override to one using
+            // the global default must restore the base snapshot's unlock-mode flags.
+            setWakeWithoutUnlockingValue(snap.wakeWithoutUnlocking)
+            setTriggerWatchUnlockValue(snap.triggerWatchUnlock)
+            setAdaptiveUnlockFallbackValue(snap.adaptiveUnlockFallback ?? false)
         }
         setIntrudedOnlyWhenAwayEnabled(profile.intrudedOnlyWhenAway)
         if profile.pauseAutoLock {
@@ -359,8 +396,12 @@ extension AppDelegate {
         AppLogger.shared.log(.system, "已切换情景模式：\(profile.name)（解锁 \(profile.unlockRSSI) / 锁屏 \(profile.lockRSSI) / 延迟 \(profile.lockDelay)s）")
         if triggerOnEnterScript, let scriptID = profile.onEnterScriptID,
            let script = customScripts().first(where: { $0.id == scriptID }) {
-            AppLogger.shared.log(.system, "情景模式「\(profile.name)」触发联动脚本：\(script.displayName)")
-            _ = testCustomScript(at: script.path, id: script.id)
+            AppLogger.shared.log(.system, "情景模式「\(profile.name)」触发联动脚本：\(script.displayLabel)")
+            _ = runCustomScript(
+                item: script,
+                eventLabel: "profile_enter",
+                extraEnvironment: ["BLEUNLOCK_PROFILE": profile.name]
+            )
         }
         if showToast, let ui = modernUI {
             ui.showStatusToast(
@@ -378,6 +419,7 @@ extension AppDelegate {
         defer { suppressAutoBackupScheduling = false }
 
         let oldName = activeWiFiProfileName ?? ""
+        if activeWiFiProfileID != nil { startReplaySegment() }
         activeWiFiProfileID = nil
         activeWiFiProfileName = nil
         activeWiFiProfileSnapshot = nil

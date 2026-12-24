@@ -83,6 +83,11 @@ enum CodeSignIdentityInfo: Equatable {
     case adhoc
     case unsigned
 
+    var isSignedIdentity: Bool {
+        if case .signed = self { return true }
+        return false
+    }
+
     var displayLabel: String {
         switch self {
         case .signed(let teamID, let authority):
@@ -153,6 +158,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
 
     private var session: URLSession?
     private var downloadTask: URLSessionDownloadTask?
+    private var sha256Task: URLSessionDataTask?
     private var isCancelledFlag = false
     private var stagingDir: URL?
     private var pendingSwapPayload: (stagedAppURL: URL, targetAppURL: URL, backupAppURL: URL, stagingDir: URL)?
@@ -161,16 +167,27 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
     private var onStateChange: ((AppUpdateInstallState) -> Void)?
     private var onReadyToTerminate: (() -> Void)?
 
+    deinit {
+        cleanupStagingAndSession()
+    }
+
     // MARK: - Pure Testable Helpers
+
+    private static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    ]
 
     static func isAllowedDownloadURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
             return false
         }
-        guard let host = url.host, !host.isEmpty else {
+        guard let host = url.host?.lowercased(), !host.isEmpty else {
             return false
         }
-        return true
+        return allowedDownloadHosts.contains(host)
     }
 
     static func parseSHA256Text(_ text: String, expectedFilename: String? = nil) -> String? {
@@ -217,15 +234,15 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
 
     static func sha256Hex(of fileURL: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { handle.closeFile() }
+        defer { try? handle.close() }
 
         var context = CC_SHA256_CTX()
         CC_SHA256_Init(&context)
 
         let chunkSize = 64 * 1024
         while true {
-            let chunk = autoreleasepool { handle.readData(ofLength: chunkSize) }
-            if chunk.isEmpty { break }
+            guard let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: chunkSize) }),
+                  !chunk.isEmpty else { break }
             chunk.withUnsafeBytes { rawBuffer in
                 if let baseAddress = rawBuffer.baseAddress {
                     _ = CC_SHA256_Update(&context, baseAddress, CC_LONG(chunk.count))
@@ -336,6 +353,10 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
             /bin/sleep 0.2
             i=$((i + 1))
         done
+        if /bin/kill -0 "$OLD_PID" >/dev/null 2>&1; then
+            cleanup
+            exit 1
+        fi
 
         TARGET_DIR="$(/usr/bin/dirname "$TARGET_APP")"
         /bin/mkdir -p "$TARGET_DIR"
@@ -361,7 +382,21 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         fi
 
         /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
-        /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
+        if [ "$(/usr/bin/id -u)" -eq 0 ]; then
+            CONSOLE_USER="$(/usr/bin/stat -f %Su /dev/console 2>/dev/null || true)"
+            if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+                CONSOLE_UID="$(/usr/bin/id -u "$CONSOLE_USER" 2>/dev/null || true)"
+                if [ -n "$CONSOLE_UID" ]; then
+                    /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
+                else
+                    /usr/bin/su - "$CONSOLE_USER" -c "/usr/bin/open -n \"$TARGET_APP\"" >/dev/null 2>&1 || true
+                fi
+            else
+                /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
+            fi
+        else
+            /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
+        fi
         cleanup
         exit 0
         """
@@ -438,6 +473,8 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
             return
         }
 
+        cleanupStagingAndSession()
+
         lock.lock()
         isCancelledFlag = false
         self.expectedSHA256URL = sha256URL
@@ -477,18 +514,23 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         lock.lock()
         isCancelledFlag = true
         let task = downloadTask
+        let shaTask = sha256Task
         let activeSession = session
         let staging = stagingDir
         downloadTask = nil
+        sha256Task = nil
         session = nil
         stagingDir = nil
         pendingSwapPayload = nil
         lock.unlock()
 
         task?.cancel()
+        shaTask?.cancel()
         activeSession?.invalidateAndCancel()
         if let staging {
-            try? FileManager.default.removeItem(at: staging)
+            workQueue.async {
+                try? FileManager.default.removeItem(at: staging)
+            }
         }
         emitState(.cancelled)
     }
@@ -520,16 +562,21 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
     private func cleanupStagingAndSession() {
         lock.lock()
         let activeSession = session
+        let shaTask = sha256Task
         let staging = stagingDir
         downloadTask = nil
+        sha256Task = nil
         session = nil
         stagingDir = nil
         pendingSwapPayload = nil
         lock.unlock()
 
+        shaTask?.cancel()
         activeSession?.invalidateAndCancel()
         if let staging {
-            try? FileManager.default.removeItem(at: staging)
+            workQueue.async {
+                try? FileManager.default.removeItem(at: staging)
+            }
         }
     }
 
@@ -562,7 +609,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         lock.lock()
         let staging = stagingDir
         let shaURL = expectedSHA256URL
-        let fileName = expectedFilename ?? "BLEUnlock-update.dmg"
+        let remoteFileName = expectedFilename ?? "BLEUnlock-update.dmg"
         lock.unlock()
 
         guard let staging else {
@@ -570,7 +617,9 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
             return
         }
 
-        let dmgURL = staging.appendingPathComponent(fileName)
+        // Always use a fixed local filename inside stagingDir so remote URL path components
+        // can never escape stagingDir; retain remoteFileName solely for SHA-256 line matching.
+        let dmgURL = staging.appendingPathComponent("BLEUnlock-update.dmg")
         do {
             if FileManager.default.fileExists(atPath: dmgURL.path) {
                 try FileManager.default.removeItem(at: dmgURL)
@@ -588,7 +637,7 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         lock.unlock()
 
         workQueue.async { [weak self] in
-            self?.verifyExtractAndInstall(dmgURL: dmgURL, sha256URL: shaURL, stagingDir: staging)
+            self?.verifyExtractAndInstall(dmgURL: dmgURL, expectedRemoteFilename: remoteFileName, sha256URL: shaURL, stagingDir: staging)
         }
     }
 
@@ -603,13 +652,13 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
 
     // MARK: - Verify, Mount, Extract, Swap & Relaunch
 
-    private func verifyExtractAndInstall(dmgURL: URL, sha256URL: URL?, stagingDir: URL) {
+    private func verifyExtractAndInstall(dmgURL: URL, expectedRemoteFilename: String, sha256URL: URL?, stagingDir: URL) {
         do {
             if isCancelled() { throw AppUpdateError.cancelled }
 
             if let sha256URL {
                 emitState(.verifyingChecksum)
-                let expectedHash = try fetchExpectedSHA256(from: sha256URL, expectedFilename: dmgURL.lastPathComponent)
+                let expectedHash = try fetchExpectedSHA256(from: sha256URL, expectedFilename: expectedRemoteFilename)
                 if isCancelled() { throw AppUpdateError.cancelled }
                 let actualHash = try Self.sha256Hex(of: dmgURL)
                 guard actualHash.caseInsensitiveCompare(expectedHash) == .orderedSame else {
@@ -642,6 +691,8 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
                 try FileManager.default.removeItem(at: stagedAppURL)
             }
             try runDitto(from: mountedAppURL, to: stagedAppURL)
+            // Verify cryptographic integrity of the staged app bundle before stripping quarantine.
+            try verifyCodeSignature(at: stagedAppURL)
             stripQuarantineBestEffort(at: stagedAppURL)
 
             if isCancelled() { throw AppUpdateError.cancelled }
@@ -651,6 +702,9 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
 
             let currentIdentity = inspectCodeSignIdentity(at: Bundle.main.bundleURL)
             let candidateIdentity = inspectCodeSignIdentity(at: stagedAppURL)
+            if sha256URL == nil && !candidateIdentity.isSignedIdentity {
+                throw AppUpdateError.checksumFetchFailed("Missing SHA-256 checksum for unverified release build")
+            }
             if Self.signatureChangesRequirePermissionReapproval(current: currentIdentity, candidate: candidateIdentity) {
                 let detail = String(
                     format: NSLocalizedString("ui_update_sign_change_warning", comment: ""),
@@ -731,6 +785,17 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    private func verifyCodeSignature(at appURL: URL) throws {
+        let res = try runProcess(
+            executable: "/usr/bin/codesign",
+            arguments: ["--verify", "--deep", "--strict", appURL.path]
+        )
+        guard res.status == 0 else {
+            let detail = res.stderr.isEmpty ? "codesign verify exit \(res.status)" : res.stderr
+            throw AppUpdateError.bundleValidationFailed("Code signature verification failed: \(detail)")
+        }
+    }
+
     private func inspectCodeSignIdentity(at appURL: URL) -> CodeSignIdentityInfo {
         guard let res = try? runProcess(
             executable: "/usr/bin/codesign",
@@ -757,10 +822,21 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
             fetchError = error
             semaphore.signal()
         }
+        lock.lock()
+        self.sha256Task = task
+        lock.unlock()
+        defer {
+            lock.lock()
+            if self.sha256Task === task { self.sha256Task = nil }
+            lock.unlock()
+        }
         task.resume()
         if semaphore.wait(timeout: .now() + 25) == .timedOut {
             task.cancel()
             throw AppUpdateError.checksumFetchFailed("Timed out")
+        }
+        if isCancelled() {
+            throw AppUpdateError.cancelled
         }
         if let fetchError {
             throw AppUpdateError.checksumFetchFailed(fetchError.localizedDescription)
@@ -878,6 +954,12 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         }
 
         // Standard user without write permission to /Applications: elevate via macOS admin prompt.
+        let pathsToCheck = [scriptURL.path, stagedAppURL.path, targetAppURL.path, backupAppURL.path, stagingDir.path]
+        for p in pathsToCheck {
+            if p.contains("\n") || p.contains("\r") || p.contains("\0") {
+                throw AppUpdateError.installFailed("Unsafe control characters in update path")
+            }
+        }
         let command = [
             "/bin/sh",
             Self.shellSingleQuoted(scriptURL.path),
@@ -892,6 +974,8 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         let escapedForAppleScript = command
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
         let appleScript = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
 
         let result = try runProcess(
@@ -918,8 +1002,24 @@ final class AppUpdateInstaller: NSObject, URLSessionDownloadDelegate {
         process.standardError = stderrPipe
 
         try process.run()
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        // Drain stdout and stderr concurrently so >64 KB on stderr cannot deadlock waitUntilExit.
+        var stdoutData = Data()
+        var stderrData = Data()
+        let group = DispatchGroup()
+        let readQueue = DispatchQueue.global(qos: .utility)
+        group.enter()
+        readQueue.async {
+            stdoutData = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
+            try? stdoutPipe.fileHandleForReading.close()
+            group.leave()
+        }
+        group.enter()
+        readQueue.async {
+            stderrData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
+            try? stderrPipe.fileHandleForReading.close()
+            group.leave()
+        }
+        group.wait()
         process.waitUntilExit()
 
         let stderr = String(data: stderrData, encoding: .utf8)?

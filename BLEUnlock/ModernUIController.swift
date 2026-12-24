@@ -21,6 +21,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     let popover = NSPopover()
     private var floatingPanel: FloatingPopoverPanel?
     private var floatingHostingController: NSHostingController<AnyView>?
+    private var floatingRepositionWorkItem: DispatchWorkItem?
     private var settingsWindow: NSWindow?
     private var logWindow: NSWindow?
     private var logStore: DiagnosticLogStore?
@@ -43,6 +44,11 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var backupDiffWindow: NSWindow?
     private var urlSchemeGuideWindow: NSWindow?
     private var activityHistoryWindow: NSWindow?
+    private var briefCenterWindow: NSWindow?
+    private var briefPanel: NSPanel?
+    private var briefPanelID: UUID?
+    private var reviewingBriefID: UUID?
+    private var briefDismissTimer: Timer?
     private var distanceCalibrationWindow: NSWindow?
     private var intruderSnapshotsWindow: NSWindow?
     private var rssiChartWindow: NSWindow?
@@ -88,9 +94,11 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             || (backupDiffWindow?.isVisible == true)
             || (urlSchemeGuideWindow?.isVisible == true)
             || (activityHistoryWindow?.isVisible == true)
+            || (briefCenterWindow?.isVisible == true)
             || (distanceCalibrationWindow?.isVisible == true)
             || (intruderSnapshotsWindow?.isVisible == true)
             || (onboardingWindow?.isVisible == true)
+            || (aboutWindow?.isVisible == true)
             || (updateWindow?.isVisible == true)
     }
 
@@ -130,26 +138,147 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         )
     }
 
-    private func showPauseContextMenu() {
-        let menu = NSMenu()
-        if store.autoLockPaused {
-            let resumeItem = NSMenuItem(title: t("ui_resume_autolock"), action: #selector(handleResumeAutoLock), keyEquivalent: "")
-            resumeItem.target = self
-            menu.addItem(resumeItem)
-            menu.addItem(NSMenuItem.separator())
+    private func makeMenuItem(
+        title: String,
+        action: Selector? = nil,
+        keyEquivalent: String = "",
+        symbolName: String? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        if action != nil {
+            item.target = self
         }
-        let pause15 = NSMenuItem(title: t("ui_pause_15m"), action: #selector(handlePause15m), keyEquivalent: "")
-        pause15.target = self
-        menu.addItem(pause15)
-        let pause30 = NSMenuItem(title: t("ui_pause_30m"), action: #selector(handlePause30m), keyEquivalent: "")
-        pause30.target = self
-        menu.addItem(pause30)
-        let pause60 = NSMenuItem(title: t("ui_pause_1h"), action: #selector(handlePause1h), keyEquivalent: "")
-        pause60.target = self
-        menu.addItem(pause60)
-        let pauseForever = NSMenuItem(title: t("ui_pause_indefinite"), action: #selector(handlePauseIndefinite), keyEquivalent: "")
-        pauseForever.target = self
-        menu.addItem(pauseForever)
+        if let symbolName, let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            image.size = NSSize(width: 15, height: 15)
+            item.image = image
+        }
+        return item
+    }
+
+    private func makeDisabledMenuItem(title: String, symbolName: String? = nil) -> NSMenuItem {
+        let item = makeMenuItem(title: title, symbolName: symbolName)
+        item.isEnabled = false
+        return item
+    }
+
+    /// Within a menu group, order commands from shortest to longest title so
+    /// each block reads as a tidy staircase; ties keep their declared order.
+    private func sortedMenuItemsByTitle(_ items: [NSMenuItem]) -> [NSMenuItem] {
+        items.enumerated().sorted { lhs, rhs in
+            let leftLength = lhs.element.title.count
+            let rightLength = rhs.element.title.count
+            if leftLength != rightLength {
+                return leftLength < rightLength
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    private func menuCountTitle(_ title: String, count: Int) -> String {
+        String(format: t("ui_menu_count_format"), title, count)
+    }
+
+    /// Compact one-line status for the right-click menu. The full sentence is
+    /// still available in the popover and in the item's tooltip.
+    private func compactMenuStatusTitle() -> String {
+        let total = store.monitoredDevices.count
+        guard total > 0 else { return t("device_not_set") }
+        let detected = store.monitoredDevices.filter { $0.rssi != nil }.count
+        if let rssi = store.strongestRSSI {
+            return String(format: t("ui_menu_status_detected"), detected, total, rssi)
+        }
+        return String(format: t("ui_menu_status_not_detected"), 0, total)
+    }
+
+    /// Truncate long dynamic menu titles so one long process, app or device name
+    /// cannot stretch the whole menu. Callers keep the full text in `toolTip`.
+    private func cappedMenuTitle(_ title: String, maxWidth: CGFloat = 140) -> String {
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.menuFont(ofSize: 0)]
+        guard (title as NSString).size(withAttributes: attributes).width > maxWidth else { return title }
+        let ellipsis = "…"
+        let chars = Array(title)
+        var lo = 0
+        var hi = chars.count
+        var best = ellipsis
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let candidate = String(chars.prefix(mid)) + ellipsis
+            if (candidate as NSString).size(withAttributes: attributes).width <= maxWidth {
+                best = candidate
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return best
+    }
+
+    private func makeDeviceMenuItem(for row: UIDeviceRow, checked: Bool) -> NSMenuItem {
+        let signal = row.rssi.map { "\($0) dBm" } ?? t("not_detected")
+        let modelTag = DeviceModelFormatter.compactModelLabel(model: row.modelSubtitle, deviceName: row.title)
+        let label = modelTag.map { "\(row.title) (\($0))" } ?? row.title
+        let fullTitle = "\(label) · \(signal)"
+        let item = makeMenuItem(
+            title: cappedMenuTitle(fullTitle, maxWidth: 230),
+            action: #selector(handleToggleMonitoredDevice(_:)),
+            symbolName: row.symbolName
+        )
+        item.representedObject = row.id
+        item.state = checked ? .on : .off
+        item.toolTip = row.detailSubtitle
+        return item
+    }
+
+    private func pauseMenuTitle() -> String {
+        guard store.autoLockPaused else {
+            return t("ui_pause_autolock_menu")
+        }
+        let suffix = store.remainingPauseMinutes.map {
+            String(format: t("ui_pause_duration_mins"), $0)
+        } ?? t("ui_pause_indefinite_short")
+        return String(format: t("ui_pause_title_format"), t("ui_pause_banner_title"), suffix)
+    }
+
+    private func makePauseMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        if store.autoLockPaused {
+            menu.addItem(makeMenuItem(
+                title: t("ui_resume_autolock"),
+                action: #selector(handleResumeAutoLock),
+                symbolName: "play.circle.fill"
+            ))
+            menu.addItem(.separator())
+        }
+
+        menu.addItem(makeMenuItem(
+            title: t("ui_pause_15m"),
+            action: #selector(handlePause15m),
+            symbolName: "15.circle"
+        ))
+        menu.addItem(makeMenuItem(
+            title: t("ui_pause_30m"),
+            action: #selector(handlePause30m),
+            symbolName: "30.circle"
+        ))
+        menu.addItem(makeMenuItem(
+            title: t("ui_pause_1h"),
+            action: #selector(handlePause1h),
+            symbolName: "clock"
+        ))
+        menu.addItem(makeMenuItem(
+            title: t("ui_pause_indefinite"),
+            action: #selector(handlePauseIndefinite),
+            symbolName: "infinity"
+        ))
+        return menu
+    }
+
+    private func showPauseContextMenu() {
+        appDelegate?.syncAutoLockPauseExpiration()
+        store.refreshNow()
+        let menu = makePauseMenu()
 
         if let window = (popover.isShown ? popover.contentViewController?.view.window : floatingPanel),
            let contentView = window.contentView {
@@ -163,57 +292,231 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     private func makeRightClickMenu() -> NSMenu {
         appDelegate?.syncAutoLockPauseExpiration()
-        let isPaused = appDelegate?.autoLockPaused ?? false
+        store.refreshPermissionsNow()
+        store.refreshNow()
 
-        let menu = NSMenu()
-        let lockItem = NSMenuItem(title: t("lock_now"), action: #selector(handleLockNow), keyEquivalent: "")
-        lockItem.target = self
-        menu.addItem(lockItem)
+        let menu = NSMenu(title: "BLEUnlock")
+        menu.autoenablesItems = false
 
-        let pauseMenu = NSMenu()
-        if isPaused {
-            let resumeItem = NSMenuItem(title: t("ui_resume_autolock"), action: #selector(handleResumeAutoLock), keyEquivalent: "")
-            resumeItem.target = self
-            pauseMenu.addItem(resumeItem)
-            pauseMenu.addItem(NSMenuItem.separator())
+        // ── 1. Status header and alerts ─────────────────────────────────
+        let statusTitle = compactMenuStatusTitle()
+        let statusItem = makeDisabledMenuItem(
+            title: cappedMenuTitle(statusTitle),
+            symbolName: store.isConnected ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right"
+        )
+        var statusHelp = store.summaryText
+        if store.isScanning {
+            statusHelp += " · " + t("scanning")
         }
-        let pause15 = NSMenuItem(title: t("ui_pause_15m"), action: #selector(handlePause15m), keyEquivalent: "")
-        pause15.target = self
-        pauseMenu.addItem(pause15)
-        let pause30 = NSMenuItem(title: t("ui_pause_30m"), action: #selector(handlePause30m), keyEquivalent: "")
-        pause30.target = self
-        pauseMenu.addItem(pause30)
-        let pause60 = NSMenuItem(title: t("ui_pause_1h"), action: #selector(handlePause1h), keyEquivalent: "")
-        pause60.target = self
-        pauseMenu.addItem(pause60)
-        let pauseForever = NSMenuItem(title: t("ui_pause_indefinite"), action: #selector(handlePauseIndefinite), keyEquivalent: "")
-        pauseForever.target = self
-        pauseMenu.addItem(pauseForever)
+        statusItem.toolTip = statusHelp
+        menu.addItem(statusItem)
 
-        let pauseTitle: String
-        if isPaused {
-            let suffix = appDelegate?.remainingPauseMinutes().map { String(format: t("ui_pause_duration_mins"), $0) }
-                ?? t("ui_pause_indefinite_short")
-            pauseTitle = "\(t("ui_pause_banner_title"))（\(suffix)）"
-        } else {
-            pauseTitle = t("ui_pause_autolock_menu")
+        var alertItems: [NSMenuItem] = []
+        if let blocker = store.activeLockBlockerHint, !blocker.isEmpty {
+            let item = makeDisabledMenuItem(
+                title: cappedMenuTitle(store.activeLockBlockerMenuHint ?? blocker),
+                symbolName: "hand.raised.fill"
+            )
+            item.toolTip = blocker
+            alertItems.append(item)
         }
-        let pauseRoot = NSMenuItem(title: pauseTitle, action: nil, keyEquivalent: "")
-        pauseRoot.submenu = pauseMenu
-        menu.addItem(pauseRoot)
-
-        let prefsItem = NSMenuItem(title: t("ui_preferences"), action: #selector(handleOpenSettings), keyEquivalent: ",")
-        prefsItem.target = self
-        menu.addItem(prefsItem)
-
-        let logItem = NSMenuItem(title: t("ui_view_logs"), action: #selector(handleOpenLogs), keyEquivalent: "")
-        logItem.target = self
-        menu.addItem(logItem)
+        if store.hasMissingPermissions {
+            let permissionTitle = "\(t("ui_permission_banner_missing")) · \(store.missingPermissionsSummary)"
+            let item = makeMenuItem(
+                title: cappedMenuTitle(permissionTitle),
+                action: #selector(handleOpenPermissions),
+                symbolName: "exclamationmark.triangle.fill"
+            )
+            item.toolTip = permissionTitle
+            alertItems.append(item)
+        }
+        for item in sortedMenuItemsByTitle(alertItems) {
+            menu.addItem(item)
+        }
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: t("quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quitItem)
+        // ── 2. Quick actions ────────────────────────────────────────────
+        let pauseItem = makeMenuItem(
+            title: pauseMenuTitle(),
+            symbolName: store.autoLockPaused ? "play.circle.fill" : "pause.circle"
+        )
+        pauseItem.submenu = makePauseMenu()
+
+        let passiveMode = makeMenuItem(
+            title: t("passive_mode"),
+            action: #selector(handleTogglePassiveMode),
+            symbolName: store.passiveMode ? "eye.fill" : "eye.slash"
+        )
+        passiveMode.state = store.passiveMode ? .on : .off
+
+        let quickActionItems = [
+            makeMenuItem(
+                title: t("lock_now"),
+                action: #selector(handleLockNow),
+                symbolName: "lock.fill"
+            ),
+            pauseItem,
+            passiveMode
+        ]
+        for item in sortedMenuItemsByTitle(quickActionItems) {
+            menu.addItem(item)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        // ── 3. Devices and tools ────────────────────────────────────────
+        let deviceItem = makeMenuItem(
+            title: menuCountTitle(t("ui_menu_devices"), count: store.monitoredDevices.count),
+            symbolName: "dot.radiowaves.left.and.right"
+        )
+        deviceItem.submenu = makeDeviceMenu()
+
+        let toolsItem = makeMenuItem(
+            title: t("ui_menu_tools"),
+            symbolName: "wrench.and.screwdriver"
+        )
+        toolsItem.submenu = makeToolsMenu()
+
+        let deviceToolItems = [
+            deviceItem,
+            makeMenuItem(
+                title: t("ui_menu_open_device_list"),
+                action: #selector(handleOpenDeviceList),
+                symbolName: "list.bullet"
+            ),
+            toolsItem
+        ]
+        for item in sortedMenuItemsByTitle(deviceToolItems) {
+            menu.addItem(item)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        // ── 4. Application commands ─────────────────────────────────────
+        let appCommandItems = [
+            makeMenuItem(
+                title: t("ui_preferences"),
+                action: #selector(handleOpenSettings),
+                keyEquivalent: ",",
+                symbolName: "gearshape"
+            ),
+            makeMenuItem(
+                title: t("about"),
+                action: #selector(handleOpenAbout),
+                symbolName: "info.circle"
+            ),
+            makeMenuItem(
+                title: t("quit"),
+                action: #selector(handleQuit),
+                keyEquivalent: "q",
+                symbolName: "power"
+            )
+        ]
+        for item in sortedMenuItemsByTitle(appCommandItems) {
+            menu.addItem(item)
+        }
+
+        // Four fixed groups separated by dividers; within each group the items
+        // are sorted from shortest to longest title.
+        return menu
+    }
+
+    private func makeDeviceMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        // Actions first (Bluetooth settings / scan now), then the device groups.
+        let settingsItems = [makeMenuItem(
+            title: t("ui_menu_scan_now"),
+            action: #selector(handleRefreshDevices),
+            symbolName: "arrow.clockwise"
+        ), makeMenuItem(
+            title: t("ui_bluetooth_settings"),
+            action: #selector(handleOpenBluetoothSettings),
+            symbolName: "gearshape"
+        )]
+        for item in sortedMenuItemsByTitle(settingsItems) {
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+
+        menu.addItem(makeDisabledMenuItem(
+            title: menuCountTitle(t("ui_monitored_devices"), count: store.monitoredDevices.count),
+            symbolName: "checkmark.circle"
+        ))
+        if store.monitoredDevices.isEmpty {
+            menu.addItem(makeDisabledMenuItem(title: t("device_not_set")))
+        } else {
+            let items = store.monitoredDevices.map { makeDeviceMenuItem(for: $0, checked: true) }
+            for item in sortedMenuItemsByTitle(items) {
+                menu.addItem(item)
+            }
+        }
+
+        if !store.recentDevices.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(makeDisabledMenuItem(
+                title: menuCountTitle(t("ui_recent_devices"), count: store.recentDevices.count),
+                symbolName: "clock.arrow.circlepath"
+            ))
+            for item in store.recentDevices.map({ makeDeviceMenuItem(for: $0, checked: false) }) {
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(makeDisabledMenuItem(
+            title: menuCountTitle(t("ui_nearby_devices"), count: store.nearbyDevices.count),
+            symbolName: "dot.radiowaves.left.and.right"
+        ))
+        if store.nearbyDevices.isEmpty {
+            menu.addItem(makeDisabledMenuItem(title: store.isScanning ? t("scanning") : t("ui_menu_no_nearby")))
+        } else {
+            let items = store.nearbyDevices.map { makeDeviceMenuItem(for: $0, checked: false) }
+            for item in sortedMenuItemsByTitle(items) {
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    private func makeToolsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let items = [
+            makeMenuItem(
+                title: t("ui_calib_wizard_title"),
+                action: #selector(handleOpenCalibration),
+                symbolName: "scope"
+            ),
+            makeMenuItem(
+                title: t("ui_brief_title"),
+                action: #selector(handleOpenBriefs),
+                symbolName: "hand.wave"
+            ),
+            makeMenuItem(
+                title: t("ui_activity_history_section"),
+                action: #selector(handleOpenActivityHistory),
+                symbolName: "clock.arrow.circlepath"
+            ),
+            makeMenuItem(
+                title: t("ui_view_logs"),
+                action: #selector(handleOpenLogs),
+                symbolName: "doc.text.magnifyingglass"
+            )
+        ]
+        for item in sortedMenuItemsByTitle(items) {
+            menu.addItem(item)
+        }
+        if store.hasMissingPermissions {
+            menu.addItem(NSMenuItem.separator())
+            menu.addItem(makeMenuItem(
+                title: t("ui_permission_recheck"),
+                action: #selector(handleRecheckPermissions),
+                symbolName: "checkmark.shield"
+            ))
+        }
         return menu
     }
 
@@ -249,6 +552,58 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         openDiagnosticLogs()
     }
 
+    @objc private func handleOpenBriefs() {
+        openBriefCenter()
+    }
+
+    @objc private func handleToggleMonitoredDevice(_ sender: NSMenuItem) {
+        guard let uuid = sender.representedObject as? UUID else { return }
+        store.toggleDevice(uuid)
+    }
+
+    @objc private func handleRefreshDevices() {
+        appDelegate?.handleGlobalHotKey(.rescanDevices)
+        store.refreshNow()
+    }
+
+    @objc private func handleTogglePassiveMode() {
+        appDelegate?.handleGlobalHotKey(.togglePassiveMode)
+        store.refreshNow()
+    }
+
+    @objc private func handleOpenDeviceList() {
+        openPopover(relativeTo: nil, triggeredByHotKey: false)
+    }
+
+    @objc private func handleOpenBluetoothSettings() {
+        appDelegate?.openBluetoothSettings()
+    }
+
+    @objc private func handleOpenPermissions() {
+        openSettings(tab: .general)
+    }
+
+    @objc private func handleRecheckPermissions() {
+        store.recheckPermissions()
+        store.refreshNow()
+    }
+
+    @objc private func handleOpenActivityHistory() {
+        openActivityHistoryDialog()
+    }
+
+    @objc private func handleOpenCalibration() {
+        openCalibrationWizardDialog()
+    }
+
+    @objc private func handleOpenAbout() {
+        appDelegate?.showAboutBox()
+    }
+
+    @objc private func handleQuit() {
+        NSApplication.shared.terminate(nil)
+    }
+
     // MARK: - Unified Hosted Window Presentation
 
     private enum HostedWindowSizing {
@@ -260,6 +615,14 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private enum HostedWindowPlacement {
         case activeScreen
         case relativeTo(NSWindow?)
+    }
+
+    /// Menu-bar applications use the accessory activation policy by default. On recent
+    /// macOS versions, NSApp.activate alone can leave a newly-created window behind the
+    /// currently active application. Activate the running instance without pulling
+    /// unrelated background windows forward, then order the target window explicitly.
+    private func activateApplicationForUI() {
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func presentHostedWindow<Content: View>(
@@ -276,13 +639,14 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     ) {
         if !recreateIfExisting, let existing = self[keyPath: storage] {
             onReuse?(existing)
-            NSApp.activate(ignoringOtherApps: true)
+            activateApplicationForUI()
             if !existing.isVisible {
                 switch placement {
                 case .activeScreen: centerWindowOnActiveScreen(existing)
                 case .relativeTo(let anchor): centerWindow(existing, relativeTo: anchor)
                 }
             }
+            existing.orderFrontRegardless()
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -330,7 +694,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         case .activeScreen: centerWindowOnActiveScreen(window)
         case .relativeTo(let anchor): centerWindow(window, relativeTo: anchor)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        activateApplicationForUI()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -616,13 +981,6 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         anchor: NSWindow? = nil,
         onConfirm: @escaping (Bool) -> Void
     ) {
-        urlSchemeGuideWindow?.close()
-        urlSchemeGuideWindow = nil
-        activityHistoryWindow?.close()
-        activityHistoryWindow = nil
-        distanceCalibrationWindow?.close()
-        distanceCalibrationWindow = nil
-
         presentHostedWindow(
             storage: \.backupDiffWindow,
             title: t("ui_backup_diff_title"),
@@ -716,6 +1074,123 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         )
     }
 
+    func openBriefCenter(id: UUID? = nil, options: Bool = false) {
+        guard let app = appDelegate, app.canDisplayReturnBrief else { return }
+        app.returnBriefs.prune()
+        let review = reviewingBriefID
+        reviewingBriefID = nil
+        presentHostedWindow(
+            storage: \.briefCenterWindow,
+            title: t("ui_brief_title"),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            sizing: .fixed(width: 720, height: 540, minSize: NSSize(width: 680, height: 500)),
+            recreateIfExisting: true,
+            makeView: {
+                ReturnBriefCenter(store: app.returnBriefs,
+                                  configure: { [weak app] in app?.configureReturnBriefs($0) },
+                                  acknowledge: { [weak app] in app?.acknowledgeBrief($0) },
+                                  clear: { [weak app] in app?.resetReturnBriefs() },
+                                  test: { [weak self] alert in self?.showReturnBriefTest(alert: alert) },
+                                  selectedID: id, showingOptions: options)
+            }
+        )
+        reviewingBriefID = review
+    }
+
+    func showReturnBrief(_ brief: ReturnBrief) {
+        guard let app = appDelegate, app.canDisplayReturnBrief else { return }
+        presentReturnBriefCard(brief, options: app.returnBriefs.settings,
+                               today: app.returnBriefs.dayTotals(for: Date()), isTest: false)
+    }
+
+    /// Manual test from the Return Brief settings page: show the real floating
+    /// card in the center of the screen once. Nothing is written to history or
+    /// acknowledged; the card closes itself after the configured countdown.
+    func showReturnBriefTest(alert: Bool) {
+        guard let app = appDelegate, app.canDisplayReturnBrief else { return }
+        let brief = ReturnBrief.preview(alert: alert, now: Date())
+        presentReturnBriefCard(brief, options: app.returnBriefs.settings,
+                               today: app.returnBriefs.dayTotals(for: Date()), isTest: true)
+    }
+
+    private func presentReturnBriefCard(_ brief: ReturnBrief, options: ReturnBriefSettings,
+                                        today: ReturnBriefStore.DayTotals, isTest: Bool) {
+        dismissReturnBrief()
+        let view = ReturnBriefCard(
+            brief: brief, options: options, today: today,
+            openTimeline: { [weak self] in
+                if brief.needsAcknowledgement && !isTest { self?.reviewingBriefID = brief.id }
+                self?.dismissReturnBrief(id: brief.id)
+                self?.openBriefCenter(id: isTest ? nil : brief.id)
+            },
+            close: { [weak self] in
+                if brief.needsAcknowledgement && !isTest {
+                    self?.appDelegate?.acknowledgeBrief(brief.id)
+                } else {
+                    self?.dismissReturnBrief(id: brief.id)
+                }
+            }
+        )
+        let content = ReturnBriefHostingView(rootView: view)
+        content.layoutSubtreeIfNeeded()
+        let size = content.fittingSize
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        panel.contentView = content
+        // Show the brief in the middle of the active screen.
+        if let frame = activeScreen()?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: round(frame.midX - size.width / 2),
+                                         y: round(frame.midY - size.height / 2)))
+        } else {
+            panel.center()
+        }
+        briefPanel = panel
+        briefPanelID = brief.id
+        panel.orderFrontRegardless()
+        // Real alert cards wait for acknowledgement; a test preview always
+        // closes itself so it cannot be left pinned on the desktop.
+        if isTest || !brief.needsAcknowledgement {
+            let seconds = TimeInterval(max(1, options.dismissSeconds))
+            let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+                self?.dismissReturnBrief(id: brief.id)
+            }
+            briefDismissTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    func refreshReturnBrief() {
+        guard let id = briefPanelID, let store = appDelegate?.returnBriefs else { return }
+        guard let brief = store.history.first(where: { $0.id == id }), store.settings.shouldPresent(brief) else {
+            dismissReturnBrief()
+            return
+        }
+        showReturnBrief(brief)
+    }
+
+    func dismissReturnBrief(id: UUID? = nil) {
+        guard id == nil || id == briefPanelID else { return }
+        briefDismissTimer?.invalidate()
+        briefDismissTimer = nil
+        briefPanel?.orderOut(nil)
+        briefPanel = nil
+        briefPanelID = nil
+    }
+
+    func hideReturnBriefWindows() {
+        dismissReturnBrief()
+        reviewingBriefID = nil
+        briefCenterWindow?.close()
+        briefCenterWindow = nil
+    }
+
     func openIntruderSnapshotsDialog() {
         presentHostedWindow(
             storage: \.intruderSnapshotsWindow,
@@ -740,9 +1215,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 return DistanceCalibrationWizardView(store: store) { [weak self] in
                     self?.distanceCalibrationWindow?.close()
                     self?.distanceCalibrationWindow = nil
-                    if self?.isDeviceListShown != true {
-                        self?.appDelegate?.ble.stopScanning()
-                    }
+                    self?.stopScanningIfIdle()
                 }
             }
         )
@@ -894,8 +1367,9 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                     popover.contentSize = NSSize(width: 360, height: size.height)
                 }
             }
-            NSApp.activate(ignoringOtherApps: true)
+            activateApplicationForUI()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.orderFrontRegardless()
             popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
             NSLog("[BLEUnlock][UI] Opened popover anchored to status item (hotkey=%d)", triggeredByHotKey ? 1 : 0)
         } else {
@@ -1014,7 +1488,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private func openFloatingPanel() {
         let panel = ensureFloatingPanel()
         positionFloatingPanel(panel, preserveTop: false)
-        NSApp.activate(ignoringOtherApps: true)
+        activateApplicationForUI()
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self, weak panel] in
             guard let self = self, let panel = panel, panel.isVisible else { return }
@@ -1060,6 +1535,15 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             guard let self = self, self.isDeviceListShown else { return }
+            // Clicks inside the popover/floating panel must never be treated as
+            // outside clicks (some macOS versions also report in-app popover
+            // clicks to the global monitor, which previously dismissed the
+            // popover before SwiftUI could handle the click).
+            let mouse = NSEvent.mouseLocation
+            if self.popover.isShown,
+               let window = self.popover.contentViewController?.view.window,
+               window.frame.contains(mouse) { return }
+            if let panel = self.floatingPanel, panel.isVisible, panel.frame.contains(mouse) { return }
             self.closePopover()
         }
 
@@ -1068,10 +1552,20 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             guard let self = self, self.isDeviceListShown else { return event }
             let popoverWindow = self.popover.contentViewController?.view.window
             let statusWindow = weakStatusButton?.window
+            // Compare by screen location as well as by window identity: on newer
+            // macOS versions the popover content can be hosted in a child window
+            // whose identity differs from contentViewController.view.window, which
+            // previously made every click inside the popover look "outside" and
+            // close it before SwiftUI buttons could receive the mouse-up.
+            let mouseLocation = NSEvent.mouseLocation
+            let insidePopover = popoverWindow.map { $0.frame.contains(mouseLocation) } ?? false
+            let insideFloating = self.floatingPanel.map { $0.isVisible && $0.frame.contains(mouseLocation) } ?? false
+            let insideStatus = statusWindow.map { $0.frame.contains(mouseLocation) } ?? false
             if let eventWindow = event.window,
                eventWindow != popoverWindow,
                eventWindow != self.floatingPanel,
-               eventWindow != statusWindow {
+               eventWindow != statusWindow,
+               !insidePopover && !insideFloating && !insideStatus {
                 self.closePopover()
             }
             return event
@@ -1114,11 +1608,21 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
     }
 
-    private func finishClosingDeviceList() {
-        removeDeviceListMonitors()
-        store.showDetails = false
+    private func stopScanningIfIdle() {
+        let needsUI = isDeviceListShown
+            || (onboardingWindow?.isVisible == true)
+            || (distanceCalibrationWindow?.isVisible == true)
+        guard !needsUI else { return }
         store.isScanning = false
         appDelegate?.ble.stopScanning()
+    }
+
+    private func finishClosingDeviceList() {
+        floatingRepositionWorkItem?.cancel()
+        floatingRepositionWorkItem = nil
+        removeDeviceListMonitors()
+        store.showDetails = false
+        stopScanningIfIdle()
     }
 
     func closePopover() {
@@ -1137,9 +1641,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        if floatingPanel?.isVisible != true {
-            finishClosingDeviceList()
-        }
+        guard !isDeviceListShown else { return }
+        finishClosingDeviceList()
     }
 
     func startRecordingShortcut(_ action: HotKeyAction) {
@@ -1219,6 +1722,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func closeSecondaryConfigWindows() {
+        hideReturnBriefWindows()
         webDAVWindow?.close()
         webDAVWindow = nil
         scriptsManagerWindow?.close()
@@ -1339,7 +1843,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
         if let window = settingsWindow {
             let wasVisible = window.isVisible
-            NSApp.activate(ignoringOtherApps: true)
+            activateApplicationForUI()
             if let contentView = window.contentView {
                 contentView.layoutSubtreeIfNeeded()
                 let fit = contentView.fittingSize
@@ -1347,6 +1851,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                     resizeAndCenterSettingsWindow(contentHeight: fit.height, animated: wasVisible)
                 }
             }
+            window.orderFrontRegardless()
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -1366,6 +1871,9 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             },
             onOpenOnboarding: { [weak self] in
                 self?.openOnboardingWizard()
+            },
+            onQuit: {
+                NSApplication.shared.terminate(nil)
             },
             onOpenLogs: { [weak self] in
                 self?.openDiagnosticLogs()
@@ -1400,8 +1908,14 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             onOpenActivityHistory: { [weak self] in
                 self?.openActivityHistoryDialog()
             },
+            onOpenReturnBriefs: { [weak self] in
+                self?.openBriefCenter(options: true)
+            },
             onOpenCalibrationWizard: { [weak self] in
                 self?.openCalibrationWizardDialog()
+            },
+            onOpenSignalChart: { [weak self] uuid in
+                self?.openRSSIChartWindow(for: uuid)
             },
             onOpenURLSchemeGuide: { [weak self] in
                 self?.openURLSchemeGuideDialog()
@@ -1441,7 +1955,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         let initialHeight = fit.height > 100 ? fit.height : 560
         resizeAndCenterSettingsWindow(contentHeight: initialHeight, animated: false)
 
-        NSApp.activate(ignoringOtherApps: true)
+        activateApplicationForUI()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self, weak controller] in
             guard let self = self, let view = controller?.view else { return }
@@ -1499,11 +2014,17 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 urlSchemeGuideWindow = nil
             } else if closingWindow === activityHistoryWindow {
                 activityHistoryWindow = nil
+            } else if closingWindow === briefCenterWindow {
+                briefCenterWindow = nil
+                if let id = reviewingBriefID {
+                    reviewingBriefID = nil
+                    if appDelegate?.returnBriefs.history.contains(where: { $0.id == id && $0.needsAcknowledgement }) == true {
+                        appDelegate?.presentReturnBriefIfNeeded()
+                    }
+                }
             } else if closingWindow === distanceCalibrationWindow {
                 distanceCalibrationWindow = nil
-                if !isDeviceListShown && onboardingWindow?.isVisible != true {
-                    appDelegate?.ble.stopScanning()
-                }
+                stopScanningIfIdle()
             } else if closingWindow === intruderSnapshotsWindow {
                 intruderSnapshotsWindow = nil
             } else if closingWindow === rssiChartWindow {
@@ -1515,14 +2036,29 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         appDelegate?.applyDockIconVisibility()
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow, store.recordingAction != nil {
+            cancelRecordingShortcut()
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow, store.recordingAction != nil {
+            cancelRecordingShortcut()
+        }
+    }
+
     func notifyDataChanged(signalsOnly: Bool = false) {
         guard isUIVisible else { return }
         store.scheduleRefresh(signalsOnly: signalsOnly)
         if let panel = floatingPanel, panel.isVisible {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak panel] in
+            floatingRepositionWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self, weak panel] in
                 guard let self = self, let panel = panel, panel.isVisible else { return }
                 self.positionFloatingPanel(panel, preserveTop: true)
             }
+            floatingRepositionWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
         }
     }
 }

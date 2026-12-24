@@ -166,6 +166,7 @@ extension AppDelegate {
         case "intruded": return t("ui_notif_ev_intruded")
         case "power_unplugged": return t("ui_notif_ev_power_unplugged")
         case "script_failed": return t("ui_notif_ev_script_failed")
+        case "script_succeeded": return t("ui_notif_ev_script_succeeded")
         case "test": return t("ui_notif_ev_test")
         default: return eventArg
         }
@@ -257,6 +258,10 @@ extension AppDelegate {
 
     func dispatchScriptFailureNotification(scriptName: String, eventLabel: String, exitCode: Int32, summary: String) {
         guard isEventNotificationsEnabled() else { return }
+        if notificationQuietHours().isSilenced(event: "script_failed", at: Date()) {
+            AppLogger.shared.log(.system, "脚本失败推送已被免打扰时段静音：\(scriptName)", dedupWindow: 15)
+            return
+        }
         let channels = eventNotificationChannels().filter(\.enabled)
         guard !channels.isEmpty else { return }
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
@@ -271,6 +276,38 @@ extension AppDelegate {
         }
         let payload = buildEventNotificationPayload(
             eventArg: "script_failed",
+            device: nil,
+            deviceRSSI: nil,
+            customDefaultBody: lines.joined(separator: "\n")
+        )
+        for channel in channels {
+            sendAndRecordNotification(channel: channel, payload: payload)
+        }
+    }
+
+    func dispatchScriptSuccessNotification(scriptName: String, eventLabel: String, durationSeconds: TimeInterval, summary: String) {
+        guard isEventNotificationsEnabled() else { return }
+        if notificationQuietHours().isSilenced(event: "script_succeeded", at: Date()) {
+            AppLogger.shared.log(.system, "脚本成功推送已被免打扰时段静音：\(scriptName)", dedupWindow: 15)
+            return
+        }
+        let channels = eventNotificationChannels().filter(\.enabled)
+        guard !channels.isEmpty else { return }
+        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        let durationText = durationSeconds < 1.0
+            ? String(format: "%.0f ms", durationSeconds * 1000.0)
+            : String(format: "%.1fs", durationSeconds)
+        var lines = [
+            String(format: t("ui_notif_body_script_ok"), scriptName, durationText),
+            String(format: t("ui_notif_body_trigger"), eventLabel),
+            String(format: t("ui_notif_body_host"), hostName),
+            String(format: t("ui_notif_body_time"), Self.notificationTimeFormatter.string(from: Date()))
+        ]
+        if !summary.isEmpty {
+            lines.append(String(format: t("ui_notif_body_output"), summary))
+        }
+        let payload = buildEventNotificationPayload(
+            eventArg: "script_succeeded",
             device: nil,
             deviceRSSI: nil,
             customDefaultBody: lines.joined(separator: "\n")

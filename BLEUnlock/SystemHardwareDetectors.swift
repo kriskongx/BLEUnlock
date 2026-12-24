@@ -167,7 +167,7 @@ enum SystemContextDetector {
     /// Returns `true` on AC power, `false` on battery power, or `nil` if unavailable.
     static func isOnACPower() -> Bool? {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let sourceType = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String? else {
+              let sourceType = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String? else {
             return nil
         }
         if sourceType == (kIOPSACPowerValue as String) {

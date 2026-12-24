@@ -6,17 +6,22 @@
 @implementation AppDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
-    NSString *id = [[NSBundle mainBundle] bundleIdentifier];
-    NSString *mainId = [id stringByReplacingOccurrencesOfString:@".Launcher" withString:@""];
-    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:mainId].count > 0) {
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    NSString *mainId = [bundleId stringByReplacingOccurrencesOfString:@".Launcher" withString:@""];
+    if (mainId.length > 0 && [NSRunningApplication runningApplicationsWithBundleIdentifier:mainId].count > 0) {
         [NSApp terminate:self];
+        return;
     }
 
+    // Launcher.app lives at BLEUnlock.app/Contents/Library/LoginItems/Launcher.app (4 levels deep).
     NSURL *launcherBundleURL = [[NSBundle mainBundle] bundleURL];
-    NSURL *mainBundleURL = [[[launcherBundleURL URLByDeletingLastPathComponent]
+    NSURL *mainBundleURL = [[[[launcherBundleURL URLByDeletingLastPathComponent]
+                              URLByDeletingLastPathComponent]
                              URLByDeletingLastPathComponent]
                             URLByDeletingLastPathComponent];
-    if (mainBundleURL == nil || ![[NSFileManager defaultManager] fileExistsAtPath:mainBundleURL.path]) {
+    if (mainBundleURL == nil ||
+        ![[mainBundleURL pathExtension].lowercaseString isEqualToString:@"app"] ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:mainBundleURL.path]) {
         NSLog(@"Failed to locate main app bundle from launcher path: %@", launcherBundleURL.path);
         [NSApp terminate:self];
         return;

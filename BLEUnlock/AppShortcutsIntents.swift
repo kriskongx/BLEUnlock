@@ -61,7 +61,7 @@ struct CustomScriptEntityQuery: EntityQuery {
     @MainActor
     func suggestedEntities() async -> [CustomScriptEntity] {
         guard let app = NSApp.delegate as? AppDelegate else { return [] }
-        return app.customScripts().map { CustomScriptEntity(id: $0.id.uuidString, name: $0.displayName) }
+        return app.customScripts().map { CustomScriptEntity(id: $0.id.uuidString, name: $0.displayLabel) }
     }
 }
 
@@ -77,7 +77,7 @@ struct LockMacShortcutIntent: AppIntent {
             return .result(dialog: "BLEUnlock is not running.")
         }
         app.lockNow()
-        return .result(dialog: "Mac locked.")
+        return .result(dialog: "Lock requested.")
     }
 }
 
@@ -144,10 +144,16 @@ struct SwitchContextProfileShortcutIntent: AppIntent {
             return .result(dialog: "BLEUnlock is not running.")
         }
         guard let selected = profile, selected.id != "__default__" else {
-            app.activateManualWiFiProfile(name: nil)
+            _ = app.activateManualWiFiProfile(id: nil)
             return .result(dialog: "Restored default BLEUnlock profile.")
         }
-        app.activateManualWiFiProfile(name: selected.name)
+        if let targetID = UUID(uuidString: selected.id) {
+            guard app.activateManualWiFiProfile(id: targetID) else {
+                return .result(dialog: "BLEUnlock profile \(selected.name) not found.")
+            }
+        } else {
+            app.activateManualWiFiProfile(name: selected.name)
+        }
         return .result(dialog: "Switched BLEUnlock profile to \(selected.name).")
     }
 }
@@ -166,11 +172,22 @@ struct RunCustomScriptShortcutIntent: AppIntent {
         guard let app = NSApp.delegate as? AppDelegate else {
             return .result(dialog: "BLEUnlock is not running.")
         }
-        guard let match = app.customScripts().first(where: { $0.id.uuidString == script.id || $0.displayName == script.name }) else {
+        guard app.isCustomScriptEnabled() else {
+            return .result(dialog: "Custom scripts are currently disabled in BLEUnlock.")
+        }
+        let scripts = app.customScripts()
+        guard let match = scripts.first(where: { $0.id.uuidString == script.id })
+                ?? scripts.first(where: { $0.displayLabel == script.name || $0.displayName == script.name }) else {
             return .result(dialog: "Script not found.")
         }
-        _ = app.testCustomScript(at: match.path, id: match.id)
-        return .result(dialog: "Triggered script \(match.displayName).")
+        guard match.enabled else {
+            return .result(dialog: "Script \(match.displayLabel) is disabled.")
+        }
+        let ok = app.runCustomScript(item: match, eventLabel: "shortcut")
+        if ok {
+            return .result(dialog: "Triggered script \(match.displayLabel).")
+        }
+        return .result(dialog: "Failed to run script \(match.displayLabel).")
     }
 }
 
@@ -193,10 +210,24 @@ struct BackupNowShortcutIntent: AppIntent {
         let cfg = app.webDAVConfig()
         let hasWebDAV = !cfg.serverURL.isEmpty
         if hasWebDAV {
-            app.uploadBackupToWebDAV(config: cfg, passwordInput: "", passphraseInput: "", completion: { _ in })
+            let webdavError: Error? = await withCheckedContinuation { continuation in
+                app.uploadBackupToWebDAV(config: cfg, passwordInput: "", passphraseInput: "") { result in
+                    switch result {
+                    case .success: continuation.resume(returning: nil)
+                    case .failure(let err): continuation.resume(returning: err)
+                    }
+                }
+            }
+            if let webdavError {
+                return .result(dialog: "WebDAV backup failed: \(webdavError.localizedDescription)")
+            }
+            if ranLocal {
+                return .result(dialog: "Local and WebDAV backup completed.")
+            }
+            return .result(dialog: "WebDAV backup completed.")
         }
-        if ranLocal || hasWebDAV {
-            return .result(dialog: "BLEUnlock backup triggered.")
+        if ranLocal {
+            return .result(dialog: "Local sync backup completed.")
         }
         return .result(dialog: "No backup destination configured.")
     }

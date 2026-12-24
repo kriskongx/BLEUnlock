@@ -6,34 +6,49 @@ import UserNotifications
 // MARK: - AppDelegate Extensions: Wake/Unlock State Machine & Keychain Security
 
 extension AppDelegate {
+    private func nextKeystrokeGeneration() -> UInt64 {
+        keystrokeGenerationLock.lock()
+        defer { keystrokeGenerationLock.unlock() }
+        keystrokeGeneration &+= 1
+        return keystrokeGeneration
+    }
+
+    private func currentKeystrokeGeneration() -> UInt64 {
+        keystrokeGenerationLock.lock()
+        defer { keystrokeGenerationLock.unlock() }
+        return keystrokeGeneration
+    }
+
     func fakeKeyStrokes(_ string: String, dismissScreensaverFirst: Bool = false) {
+        let generation = nextKeystrokeGeneration()
         keystrokeQueue.async { [weak self] in
             guard let self = self else { return }
             if dismissScreensaverFirst {
+                guard self.currentKeystrokeGeneration() == generation else { return }
                 self.sendWakeInputEvent()
                 usleep(450_000)
             }
-            guard self.isScreenLocked() else { return }
+            guard self.currentKeystrokeGeneration() == generation, self.isScreenLocked() else { return }
             let src = CGEventSource(stateID: .hidSystemState)
-            // Post one UTF-16 code unit per key event with short pacing so
-            // macOS 14/15 loginwindow Secure Input never drops characters, and
-            // abort immediately if the screen unlocks mid-sequence (e.g. Watch).
-            for unit in string.utf16 {
-                guard self.isScreenLocked() else { return }
-                var char = unit
+            // Post each Unicode scalar (1 or 2 UTF-16 code units for non-BMP characters)
+            // with short pacing so macOS loginwindow Secure Input never drops or splits characters,
+            // and abort immediately if cancelled or if the screen unlocks mid-sequence.
+            for scalar in string.unicodeScalars {
+                guard self.currentKeystrokeGeneration() == generation, self.isScreenLocked() else { return }
+                var units = Array(scalar.utf16)
                 if let keyDown = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true) {
-                    keyDown.keyboardSetUnicodeString(stringLength: 1, unicodeString: &char)
+                    keyDown.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
                     keyDown.post(tap: .cghidEventTap)
                 }
                 usleep(4_000)
                 if let keyUp = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
-                    keyUp.keyboardSetUnicodeString(stringLength: 1, unicodeString: &char)
+                    keyUp.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
                     keyUp.post(tap: .cghidEventTap)
                 }
                 usleep(8_000)
             }
             usleep(80_000)
-            guard self.isScreenLocked() else { return }
+            guard self.currentKeystrokeGeneration() == generation, self.isScreenLocked() else { return }
             // Return key
             CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true)?.post(tap: .cghidEventTap)
             usleep(15_000)
@@ -85,6 +100,7 @@ extension AppDelegate {
     }
 
     func tryUnlockScreen(retryCount: Int = 0, device: UUID? = nil, deviceRSSI: Int? = nil) {
+        guard pendingScreenLock == nil else { return }
         if ProcessInfo.processInfo.systemUptime < manualLockGraceUntil {
             AppLogger.shared.log(.lock, "手动锁屏缓冲期内，跳过自动解锁", dedupWindow: 5)
             return
@@ -192,11 +208,8 @@ extension AppDelegate {
         }
         guard let password = fetchPassword(warn: !isAdaptiveFallback) else { return }
         let now = Date().timeIntervalSince1970
-        if isAdaptiveFallback {
-            // Clear Watch trigger timestamp before typing password so onUnlock()
-            // recognizes this as a password-fallback unlock.
-            lastWatchUnlockTriggerAt = 0
-        }
+        // Keep lastWatchUnlockTriggerAt intact so sessionWindow rate-limiting remains active;
+        // onUnlock() checks `!triggeredByPasswordUnlock` before attributing Watch unlock.
         // Defer activity recording, unlocked scripts, push notifications, and
         // media resume until macOS actually confirms screen unlock in onUnlock().
         pendingPasswordUnlockAt = now
@@ -286,6 +299,7 @@ extension AppDelegate {
         }
         guard !watchFallbackTriggeredForSession else { return }
         if shouldFastFallbackAdaptiveUnlock(triggerDevice: device) {
+            lastWatchUnlockTriggerAt = now
             watchFallbackTriggeredForSession = true
             wakeUnlockTimer?.invalidate()
             wakeUnlockTimer = nil
@@ -487,6 +501,7 @@ extension AppDelegate {
     }
 
     func cancelUnlockTimers() {
+        _ = nextKeystrokeGeneration()
         wakeUnlockTimer?.invalidate()
         wakeUnlockTimer = nil
         postUnlockRetryTimer?.invalidate()
@@ -549,10 +564,12 @@ extension AppDelegate {
 
     @objc func onDisplaySleep() {
         bleDebugLog("display sleep")
+        modernUI?.hideReturnBriefWindows()
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         displaySleep = true
         cancelUnlockTimers()
+        cancelPendingMediaResume()
         resetWatchUnlockAttempts()
         // Do not cancel systemWakeTimer here. It owns the BLE monitoring
         // resume path and the Dock icon restoration. If display sleep happens
@@ -581,6 +598,9 @@ extension AppDelegate {
     
     @objc func onSystemSleep() {
         bleDebugLog("system sleep")
+        hideBriefForLock()
+        startReplaySegment()
+        cancelPendingScreenLock()
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         pendingLockDevice = nil
@@ -601,13 +621,19 @@ extension AppDelegate {
 
     @objc func onScreenLocked() {
         bleDebugLog("screen locked")
+        checkScreenLockConfirmation()
+        markBriefScreenLocked(relock: pendingScreenLock?.source == .antiTamper)
+        captureReplayGuards(at: ProcessInfo.processInfo.systemUptime, locked: true, blocked: true)
         cancelUnlockTimers()
+        cancelPendingMediaResume()
         resetWatchUnlockAttempts()
         cancelPreLockCountdownIfNeeded()
         exportExternalStatusIfNeeded(force: true)
     }
 
     @objc func onUnlock() {
+        cancelPendingScreenLock()
+        captureReplayGuards(at: ProcessInfo.processInfo.systemUptime, locked: false, blocked: automaticLockBlocker() != nil)
         let now = Date().timeIntervalSince1970
         let unlockedDevice = lastTriggeredUnlockDevice ?? pendingUnlockDevice
         let unlockedDeviceRSSI = lastTriggeredUnlockDeviceRSSI ?? pendingUnlockDeviceRSSI
@@ -618,6 +644,8 @@ extension AppDelegate {
         let triggeredByWatchUnlock = !triggeredByPasswordUnlock
             && lastWatchUnlockTriggerAt > 0
             && (now - lastWatchUnlockTriggerAt) <= 25.0
+        let briefToken = beginBriefUnlock(at: Date(timeIntervalSince1970: now),
+                                          automatic: triggeredByPasswordUnlock || triggeredByWatchUnlock)
         pendingUnlockDevice = nil
         pendingUnlockDeviceRSSI = nil
         if passwordUnlockBreaker.consecutiveFailures > 0 || passwordUnlockBreaker.isTripped {
@@ -625,6 +653,7 @@ extension AppDelegate {
             notifyModernUI()
         }
         cancelUnlockTimers()
+        cancelPendingMediaResume()
         resetWatchUnlockAttempts()
         // The system can unlock before the delayed wake-recovery timer fires.
         // Finish that recovery now instead of cancelling it; otherwise BLE
@@ -637,6 +666,7 @@ extension AppDelegate {
             unlockedAt = now
             lastAutoLockAt = 0
             lastAutoLockRSSI = nil
+            lastAutoLockScope = nil
             if triggeredByPasswordUnlock {
                 AppLogger.shared.log(.lock, usedAdaptiveFallback ? "屏幕已通过自适应回退密码解锁" : "屏幕已通过靠近密码自动解锁")
             } else {
@@ -648,20 +678,29 @@ extension AppDelegate {
         } else if lastAutoLockAt > 0 {
             let uptimeNow = ProcessInfo.processInfo.systemUptime
             let elapsedSinceAutoLock = uptimeNow - lastAutoLockAt
-            falseLockAdvisor.recordManualUnlock(
-                at: uptimeNow,
-                secondsSinceAutoLock: elapsedSinceAutoLock,
-                rssi: lastAutoLockRSSI ?? strongestMonitoredRSSI()
-            )
+            if let scope = lastAutoLockScope, let rssi = lastAutoLockRSSI,
+               elapsedSinceAutoLock <= falseLockAdvisor.quickManualUnlockWindowSeconds {
+                signalLearning.record(.correction, rssi: rssi, for: scope)
+                if scope.profile == activeWiFiProfileID {
+                    falseLockAdvisor.select(scope)
+                    falseLockAdvisor.recordManualUnlock(at: uptimeNow, secondsSinceAutoLock: elapsedSinceAutoLock, rssi: rssi)
+                }
+            }
+            lastAutoLockScope = nil
             lastAutoLockAt = 0
             lastAutoLockRSSI = nil
             notifyModernUI()
         }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: false, block: { [weak self] _ in
-            guard let self = self, !self.isScreenLocked() else { return }
+            guard let self else { return }
+            if self.isScreenLocked() {
+                if let briefToken, self.briefUnlockToken == briefToken { self.markBriefScreenLocked() }
+                return
+            }
             bleDebugLog("onUnlock")
+            var unusual = false
+            let deviceNearby = self.ble.hasNearbyMonitoredDevice()
             if Date().timeIntervalSince1970 >= self.unlockedAt + 10 {
-                let deviceNearby = self.ble.hasNearbyMonitoredDevice()
                 let autoUnlockEnabled = self.ble.unlockRSSI != self.ble.UNLOCK_DISABLED
                 let shouldEmitIntruded = IntruderAlertPolicy.shouldTrigger(
                     hasMonitoredDevices: !self.ble.monitoredUUIDs.isEmpty,
@@ -671,6 +710,7 @@ extension AppDelegate {
                     onlyWhenAway: self.isIntrudedOnlyWhenAwayEnabled()
                 )
                 if shouldEmitIntruded {
+                    unusual = true
                     self.recordActivity(.intruded)
                     self.runScript("intruded")
                     self.captureIntruderSnapshotIfEnabled()
@@ -680,6 +720,7 @@ extension AppDelegate {
                 }
                 self.playNowPlaying()
             }
+            self.resolveBriefUnlock(briefToken, unusual: unusual, nearby: deviceNearby)
         })
         manualLock = false
         manualLockGraceUntil = 0
@@ -697,6 +738,7 @@ extension AppDelegate {
 
     @objc func onScreensaverStart() {
         bleDebugLog("screensaver start")
+        modernUI?.hideReturnBriefWindows()
         inScreensaver = true
         lastScreensaverStartedAt = Date().timeIntervalSince1970
         exportExternalStatusIfNeeded(force: true)
@@ -743,13 +785,17 @@ extension AppDelegate {
         return (status, item as? Data)
     }
     
-    /// Check whether a password entry exists in Keychain using attributes only
-    /// (never reads secret data, so it will not trigger a Keychain auth prompt).
-    func hasStoredPassword() -> Bool {
+    /// Performs the actual Keychain presence probe. This must only run on a
+    /// background queue because even a non-interactive LAContext setup can
+    /// make a synchronous XPC call to LocalAuthentication.
+    private func probeStoredPasswordPresence() -> Bool {
         for service in keychainServiceIdentifiersForLookup() {
             var query = keychainQuery(service: service)
             query[String(kSecReturnAttributes)] = kCFBooleanTrue!
             query[String(kSecMatchLimit)] = kSecMatchLimitOne
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[String(kSecUseAuthenticationContext)] = context
             let status = SecItemCopyMatching(query as CFDictionary, nil)
             if status == errSecSuccess {
                 return true
@@ -758,18 +804,44 @@ extension AppDelegate {
         return false
     }
 
+    /// Returns the cached presence state immediately. The status-item and
+    /// settings UI call this frequently, so no Security.framework work is
+    /// allowed on the main thread here.
+    func hasStoredPassword() -> Bool {
+        if Thread.isMainThread {
+            return keychainStoredPasswordPresence
+        }
+        return probeStoredPasswordPresence()
+    }
+
+    func refreshStoredPasswordPresence(completion: ((Bool) -> Void)? = nil) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let present = self.probeStoredPasswordPresence()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.keychainStoredPasswordPresence = present
+                self.keychainStoredPasswordPresenceKnown = true
+                completion?(present)
+                self.notifyModernUI()
+            }
+        }
+    }
+
     func deleteStoredPassword() {
         for service in keychainServiceIdentifiersForLookup() {
             let query = keychainQuery(service: service)
             SecItemDelete(query as CFDictionary)
         }
+        keychainStoredPasswordPresence = false
+        keychainStoredPasswordPresenceKnown = true
         passwordUnlockBreaker.reset()
         notifyModernUI()
     }
 
-    func storePassword(_ password: String) {
+    func storePassword(_ password: String, silent: Bool = false) {
         guard let pw = password.data(using: .utf8) else {
-            errorModal("Failed to encode password")
+            if !silent { errorModal("Failed to encode password") }
             return
         }
         
@@ -786,11 +858,16 @@ extension AppDelegate {
         ]
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
-            let err = SecCopyErrorMessageString(status, nil)
-            errorModal("Failed to store password to Keychain", info: err as String? ?? "Status \(status)")
+            if !silent {
+                let err = SecCopyErrorMessageString(status, nil)
+                errorModal("Failed to store password to Keychain", info: err as String? ?? "Status \(status)")
+            }
             return
         }
         passwordUnlockBreaker.reset()
+        keychainSilentAuthorizationNeedsReview = false
+        keychainStoredPasswordPresence = true
+        keychainStoredPasswordPresenceKnown = true
         notifyModernUI()
     }
 
@@ -819,8 +896,8 @@ extension AppDelegate {
                 return nil
             }
 
-            if service != currentKeychainServiceIdentifier() {
-                storePassword(password)
+            if service != currentKeychainServiceIdentifier() && !locked {
+                storePassword(password, silent: true)
             }
             return password
         }
@@ -852,24 +929,75 @@ extension AppDelegate {
     func verifyKeychainAuthorizationOnDesktopIfNeeded() {
         guard !isScreenLocked() else { return }
         let mode = currentProximityUnlockMode()
-        let needsUnlockPassword = (mode == .password || mode == .adaptive) && hasStoredPassword()
-        let needsWebDAVPassword = webDAVConfig().autoBackupEnabled && hasWebDAVPassword()
-        guard needsUnlockPassword || needsWebDAVPassword else { return }
+        let wantsUnlock = (mode == .password || mode == .adaptive)
+        let wantsWebDAV = webDAVConfig().autoBackupEnabled && webDAVPasswordCache == nil
+        let services = keychainServiceIdentifiersForLookup()
+        let currentService = currentKeychainServiceIdentifier()
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
+            let needsUnlockPassword = wantsUnlock && self.probeStoredPasswordPresence()
+            let needsWebDAVPassword = wantsWebDAV && self.hasWebDAVPassword()
+            guard needsUnlockPassword || needsWebDAVPassword else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    if self.keychainSilentAuthorizationNeedsReview {
+                        self.keychainSilentAuthorizationNeedsReview = false
+                        self.notifyModernUI()
+                        self.exportExternalStatusIfNeeded(force: true)
+                    }
+                }
+                return
+            }
+
+            var unlockNeedsReview = false
             if needsUnlockPassword {
-                let service = self.currentKeychainServiceIdentifier()
-                let probe = self.retrievePasswordData(service: service, allowInteraction: false)
-                if probe.status == errSecInteractionNotAllowed {
-                    AppLogger.shared.log(.system, "检测到当前版本尚未授予解锁密码钥匙串权限，正在桌面请求一次授权（请点「始终允许」）")
-                    _ = self.retrievePasswordData(service: service, allowInteraction: true)
+                for service in services {
+                    let probe = self.retrievePasswordData(service: service, allowInteraction: false)
+                    if probe.status == errSecItemNotFound { continue }
+                    if probe.status == errSecInteractionNotAllowed {
+                        AppLogger.shared.log(.system, "检测到当前版本尚未授予解锁密码钥匙串权限，正在桌面请求一次授权（请点「始终允许」）")
+                        let interactive = self.retrievePasswordData(service: service, allowInteraction: true)
+                        if service != currentService, let data = interactive.data,
+                           let pw = String(data: data, encoding: .utf8) {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.storePassword(pw, silent: true)
+                            }
+                            unlockNeedsReview = false
+                        } else {
+                            // Re-probe silently after the prompt so clicking "Always Allow"
+                            // clears the warning while "Allow Once" / "Deny" keeps it visible.
+                            unlockNeedsReview = self.retrievePasswordData(service: service, allowInteraction: false).status == errSecInteractionNotAllowed
+                        }
+                    } else if probe.status == errSecSuccess, service != currentService,
+                              let data = probe.data, let pw = String(data: data, encoding: .utf8) {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.storePassword(pw, silent: true)
+                        }
+                    }
+                    break
                 }
             }
+
+            var webdavNeedsReview = false
+            var fetchedWebDAV: String? = nil
             if needsWebDAVPassword {
-                DispatchQueue.main.async { [weak self] in
-                    _ = self?.fetchWebDAVPassword(allowInteraction: false)
+                let webdavProbe = self.readWebDAVPasswordFromKeychain(allowInteraction: false)
+                if webdavProbe.status == errSecInteractionNotAllowed {
+                    webdavNeedsReview = true
+                } else {
+                    fetchedWebDAV = webdavProbe.value
                 }
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let fetchedWebDAV {
+                    self.webDAVPasswordCache = fetchedWebDAV
+                }
+                self.keychainSilentAuthorizationNeedsReview = unlockNeedsReview || webdavNeedsReview
+                self.notifyModernUI()
+                self.exportExternalStatusIfNeeded(force: true)
             }
         }
     }
@@ -878,19 +1006,10 @@ extension AppDelegate {
     /// Non-blocking check (never pops UI) returning true if a stored unlock or
     /// auto-backup WebDAV Keychain item currently requires user authorization.
     func isKeychainSilentAuthorizationNeeded() -> Bool {
-        let mode = currentProximityUnlockMode()
-        if (mode == .password || mode == .adaptive) && hasStoredPassword() {
-            let probe = retrievePasswordData(service: currentKeychainServiceIdentifier(), allowInteraction: false)
-            if probe.status == errSecInteractionNotAllowed {
-                return true
-            }
-        }
-        if webDAVConfig().autoBackupEnabled && hasWebDAVPassword() && webDAVPasswordCache == nil {
-            if fetchWebDAVPassword(allowInteraction: false) == nil {
-                return true
-            }
-        }
-        return false
+        // Do not touch Keychain synchronously here. This method is called from
+        // BLEUnlockUIStore.refreshNow() on the main thread while constructing the
+        // status-item controller. The actual probe runs in the background above.
+        return keychainSilentAuthorizationNeedsReview
     }
 
     /// Triggers an interactive Keychain authorization prompt on the unlocked
@@ -898,20 +1017,53 @@ extension AppDelegate {
     func authorizeKeychainAccessOnDesktop() {
         guard !isScreenLocked() else { return }
         let mode = currentProximityUnlockMode()
-        let needsUnlock = (mode == .password || mode == .adaptive) && hasStoredPassword()
-        let needsWebDAV = webDAVConfig().autoBackupEnabled && hasWebDAVPassword() && webDAVPasswordCache == nil
+        let wantsUnlock = (mode == .password || mode == .adaptive)
+        let wantsWebDAV = webDAVConfig().autoBackupEnabled && webDAVPasswordCache == nil
+        let services = keychainServiceIdentifiersForLookup()
+        let currentService = currentKeychainServiceIdentifier()
+
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
+            let needsUnlock = wantsUnlock && self.probeStoredPasswordPresence()
+            let needsWebDAV = wantsWebDAV && self.hasWebDAVPassword()
+            var unlockNeedsReview = false
             if needsUnlock {
-                let service = self.currentKeychainServiceIdentifier()
-                if self.retrievePasswordData(service: service, allowInteraction: false).status == errSecInteractionNotAllowed {
-                    _ = self.retrievePasswordData(service: service, allowInteraction: true)
+                for service in services {
+                    let probe = self.retrievePasswordData(service: service, allowInteraction: false)
+                    if probe.status == errSecItemNotFound { continue }
+                    if probe.status == errSecInteractionNotAllowed {
+                        let interactive = self.retrievePasswordData(service: service, allowInteraction: true)
+                        if service != currentService, let data = interactive.data,
+                           let pw = String(data: data, encoding: .utf8) {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.storePassword(pw, silent: true)
+                            }
+                            unlockNeedsReview = false
+                        } else {
+                            unlockNeedsReview = self.retrievePasswordData(service: service, allowInteraction: false).status == errSecInteractionNotAllowed
+                        }
+                    }
+                    break
                 }
             }
-            DispatchQueue.main.async {
-                if needsWebDAV {
-                    _ = self.fetchWebDAVPassword(allowInteraction: true)
+            var webdavNeedsReview = false
+            var fetchedWebDAV: String? = nil
+            if needsWebDAV {
+                // Keep the interactive read off the main thread as well. A
+                // WebDAV item can carry the same ACL prompt as the unlock
+                // password after a rebuild.
+                let interactive = self.readWebDAVPasswordFromKeychain(allowInteraction: true)
+                fetchedWebDAV = interactive.value
+                let silentCheck = self.readWebDAVPasswordFromKeychain(allowInteraction: false)
+                webdavNeedsReview = silentCheck.status == errSecInteractionNotAllowed
+                if fetchedWebDAV == nil { fetchedWebDAV = silentCheck.value }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let fetchedWebDAV {
+                    self.webDAVPasswordCache = fetchedWebDAV
                 }
+                self.keychainSilentAuthorizationNeedsReview = unlockNeedsReview || webdavNeedsReview
                 self.notifyModernUI()
                 self.exportExternalStatusIfNeeded(force: true)
             }

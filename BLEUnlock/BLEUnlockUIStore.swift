@@ -7,6 +7,7 @@ struct UIDeviceRow: Identifiable, Equatable {
     let id: UUID
     let title: String
     let originalTitle: String
+    let modelSubtitle: String?
     let subtitle: String?
     let detailSubtitle: String
     let rssi: Int?
@@ -55,6 +56,7 @@ final class BLEUnlockUIStore: ObservableObject {
     weak var appDelegate: AppDelegate?
 
     @Published var monitoredDevices: [UIDeviceRow] = []
+    @Published var recentDevices: [UIDeviceRow] = []
     @Published var nearbyDevices: [UIDeviceRow] = []
     @Published var summaryText: String = ""
     @Published var strongestRSSI: Int? = nil
@@ -109,6 +111,7 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var customScriptEnabled: Bool = false
     @Published var customScripts: [CustomScriptItem] = []
     @Published var notifyOnScriptFailure: Bool = false
+    @Published var notifyOnScriptSuccess: Bool = false
     @Published var scriptExecutionHistory: [ScriptExecutionRecord] = []
     @Published var eventNotificationsEnabled: Bool = false
     @Published var eventNotificationChannels: [EventNotificationChannel] = []
@@ -132,6 +135,9 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var localSyncAutoBackupEnabled: Bool = false
     @Published var passwordBreakerTripped: Bool = false
     @Published var activeLockBlockerHint: String? = nil
+    /// Compact variant of `activeLockBlockerHint` for the right-click menu,
+    /// where a long sentence would stretch the whole menu.
+    @Published var activeLockBlockerMenuHint: String? = nil
     @Published var falseLockSuggestion: FalseLockSuggestion? = nil
 
     // General settings
@@ -187,6 +193,7 @@ final class BLEUnlockUIStore: ObservableObject {
     private var lastValidManualLockGraceSeconds: Int = 15
     private var lastRefreshTime: TimeInterval = 0
     private var lastPermissionCheckTime: TimeInterval = 0
+    private var lastBlockerCheckTime: TimeInterval = 0
     private var pendingRefreshWorkItem: DispatchWorkItem?
     private var pendingNeedsFullRefresh: Bool = false
 
@@ -304,6 +311,7 @@ final class BLEUnlockUIStore: ObservableObject {
                 id: uuid,
                 title: title,
                 originalTitle: originalTitle,
+                modelSubtitle: modelSub,
                 subtitle: subtitle,
                 detailSubtitle: Self.detailText(uuid: uuid, mac: device?.macAddr, model: modelSub),
                 rssi: rssi,
@@ -318,12 +326,19 @@ final class BLEUnlockUIStore: ObservableObject {
         }
 
         // Build nearby unmonitored rows preserving discovery order (with duplicate suppression)
+        let recentRecords = app.recentDeviceRecords
+        let recentUUIDs = Set(recentRecords.map(\.uuid))
+        let recentMACs = Set(recentRecords.compactMap { $0.macAddr.map(canonicalMAC) })
         var nearbyRows: [UIDeviceRow] = []
         var seenUUIDs = Set<UUID>()
         let candidateUUIDs = app.deviceInsertionOrder + ble.devices.keys.filter { !app.deviceInsertionOrder.contains($0) }
         for uuid in candidateUUIDs {
             guard !monitoredSet.contains(uuid), !seenUUIDs.contains(uuid) else { continue }
             guard let device = ble.devices[uuid], device.isVisible else { continue }
+            // Recently removed devices live in the Recent Devices section instead
+            // of being duplicated under Nearby Devices.
+            if recentUUIDs.contains(uuid) { continue }
+            if let mac = device.macAddr, recentMACs.contains(canonicalMAC(mac)) { continue }
             // Skip if exact MAC or real identifying name duplicates a monitored device
             if let mac = device.macAddr {
                 let norm = canonicalMAC(mac)
@@ -332,8 +347,11 @@ final class BLEUnlockUIStore: ObservableObject {
                 }
             }
             if let realName = device.resolvedIdentifyingName() {
+                let devMAC = device.macAddr.map(canonicalMAC)
                 if monitoredSet.contains(where: { mUUID in
-                    guard let mDev = ble.devices[mUUID], mDev.macAddr != nil else { return false }
+                    guard let mDev = ble.devices[mUUID], let mMAC = mDev.macAddr else { return false }
+                    // Two devices with distinct known MACs are physically separate even if they share a name.
+                    if let devMAC, canonicalMAC(mMAC) != devMAC { return false }
                     return mDev.resolvedIdentifyingName() == realName
                 }) {
                     continue
@@ -359,6 +377,7 @@ final class BLEUnlockUIStore: ObservableObject {
                 id: uuid,
                 title: title,
                 originalTitle: originalTitle,
+                modelSubtitle: modelSub,
                 subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
                 detailSubtitle: Self.detailText(uuid: uuid, mac: device.macAddr, model: modelSub),
                 rssi: rssi,
@@ -372,7 +391,61 @@ final class BLEUnlockUIStore: ObservableObject {
             ))
         }
 
+        // Recently removed devices: prefer live info when the device is still
+        // around (or has rotated UUID but keeps the same MAC), otherwise fall
+        // back to the snapshot captured when it was removed.
+        var recentRows: [UIDeviceRow] = []
+        for record in recentRecords {
+            if monitoredSet.contains(record.uuid) { continue }
+            let recordMAC = record.macAddr.map(canonicalMAC)
+            if let recordMAC, monitoredSet.contains(where: { ble.devices[$0]?.macAddr.map(canonicalMAC) == recordMAC }) {
+                continue
+            }
+            let liveMatch = ble.devices[record.uuid] ?? ble.devices.values.first { dev in
+                guard let m = dev.macAddr, let recordMAC else { return false }
+                return canonicalMAC(m) == recordMAC
+            }
+            let rowID = liveMatch?.uuid ?? record.uuid
+            if monitoredSet.contains(rowID) { continue }
+            let originalTitle = liveMatch?.displayPrimaryTitle() ?? record.title
+            let customAlias = app.deviceAlias(for: rowID)
+            let title = customAlias ?? originalTitle
+            let offset = app.deviceRSSIOffset(for: rowID)
+            let rssi = liveMatch?.isVisible == true ? app.displayedRSSI(for: rowID) : nil
+            let modelSub = liveMatch?.displayModelSubtitle() ?? record.modelSubtitle
+            var subtitleParts: [String] = []
+            if customAlias != nil {
+                subtitleParts.append(modelSub ?? originalTitle)
+            } else if let modelSub {
+                subtitleParts.append(modelSub)
+            }
+            if offset != 0 {
+                subtitleParts.append(String(format: "%+d dBm", offset))
+            }
+            if rssi == nil {
+                subtitleParts.append(t("not_detected"))
+            }
+            let mac = liveMatch?.macAddr ?? record.macAddr
+            recentRows.append(UIDeviceRow(
+                id: rowID,
+                title: title,
+                originalTitle: originalTitle,
+                modelSubtitle: modelSub,
+                subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
+                detailSubtitle: Self.detailText(uuid: rowID, mac: mac, model: modelSub),
+                rssi: rssi,
+                rssiOffset: offset,
+                customAlias: customAlias,
+                role: .both,
+                isMonitored: false,
+                isPaired: mac != nil,
+                isActiveConnection: false,
+                symbolName: Self.symbolName(for: liveMatch, fallbackTitle: originalTitle)
+            ))
+        }
+
         setIfChanged(\.monitoredDevices, to: monitoredRows.sorted(by: Self.sortByNameLength))
+        setIfChanged(\.recentDevices, to: recentRows)
         setIfChanged(\.nearbyDevices, to: nearbyRows.sorted(by: Self.sortByNameLength))
         setIfChanged(\.strongestRSSI, to: bestRSSI)
         setIfChanged(\.isConnected, to: detectedCount > 0)
@@ -440,6 +513,7 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.customScriptEnabled, to: app.isCustomScriptEnabled())
         setIfChanged(\.customScripts, to: app.customScripts())
         setIfChanged(\.notifyOnScriptFailure, to: app.isNotifyOnScriptFailureEnabled())
+        setIfChanged(\.notifyOnScriptSuccess, to: app.isNotifyOnScriptSuccessEnabled())
         setIfChanged(\.scriptExecutionHistory, to: app.scriptExecutionHistory)
         setIfChanged(\.eventNotificationsEnabled, to: app.isEventNotificationsEnabled())
         setIfChanged(\.eventNotificationChannels, to: app.eventNotificationChannels())
@@ -475,6 +549,7 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.passwordBreakerTripped, to: app.passwordUnlockBreaker.isTripped)
         setIfChanged(\.falseLockSuggestion, to: app.currentFalseLockSuggestion())
 
+        app.syncAutoLockPauseExpiration()
         setIfChanged(\.autoLockPaused, to: app.autoLockPaused)
         setIfChanged(\.remainingPauseMinutes, to: app.remainingPauseMinutes())
         setIfChanged(\.defaultPausePreset, to: app.defaultPausePreset())
@@ -501,19 +576,28 @@ final class BLEUnlockUIStore: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastPermissionCheckTime >= 1.5 || lastPermissionCheckTime == 0 {
             refreshPermissionsNow()
+        }
+        if now - lastBlockerCheckTime >= 1.5 || lastBlockerCheckTime == 0 {
+            lastBlockerCheckTime = now
             setIfChanged(\.connectedAudioDevices, to: SystemContextDetector.connectedAudioOutputDeviceNames())
             var blocker: String? = nil
+            var menuBlocker: String? = nil
             if let audioDev = app.activeTrustedAudioDeviceName() {
                 blocker = String(format: t("ui_popover_status_audio_guard"), audioDev)
+                menuBlocker = String(format: t("ui_menu_blocker_audio"), audioDev)
             } else if let rule = app.activeAppLockGuardRule() {
                 blocker = String(format: t("ui_popover_status_app_guard"), rule.appName)
+                menuBlocker = String(format: t("ui_menu_blocker_app"), rule.appName)
             } else if app.isPreventLockDuringCallEnabled(), let media = app.activeCallMediaDescription() {
                 blocker = String(format: t("ui_popover_status_call"), media)
+                menuBlocker = String(format: t("ui_menu_blocker_call"), media)
             } else if app.prefs.bool(forKey: preventLockDuringPresentationKey),
                       let assertion = app.activeDisplaySleepAssertion() {
                 blocker = String(format: t("ui_popover_status_assertion"), assertion.processName)
+                menuBlocker = String(format: t("ui_menu_blocker_assertion"), assertion.processName)
             }
             setIfChanged(\.activeLockBlockerHint, to: blocker)
+            setIfChanged(\.activeLockBlockerMenuHint, to: menuBlocker)
         }
     }
 
@@ -671,6 +755,11 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func setNotifyOnScriptFailure(_ enabled: Bool) {
         appDelegate?.setNotifyOnScriptFailureEnabled(enabled)
+        refreshNow()
+    }
+
+    func setNotifyOnScriptSuccess(_ enabled: Bool) {
+        appDelegate?.setNotifyOnScriptSuccessEnabled(enabled)
         refreshNow()
     }
 
@@ -947,6 +1036,11 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func addCustomScripts(paths: [String]) {
         appDelegate?.addCustomScripts(paths: paths)
+        refreshNow()
+    }
+
+    func duplicateCustomScriptItem(id: UUID) {
+        appDelegate?.duplicateCustomScriptItem(id: id)
         refreshNow()
     }
 

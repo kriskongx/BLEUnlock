@@ -40,6 +40,7 @@ struct BLEUnlockSettingsView: View {
     var onClearPassword: () -> Void
     var onOpenAbout: () -> Void
     var onOpenOnboarding: () -> Void
+    var onQuit: () -> Void
     var onOpenLogs: () -> Void
     var onOpenQuickActions: () -> Void
     var onOpenSchedule: () -> Void
@@ -51,7 +52,9 @@ struct BLEUnlockSettingsView: View {
     var onOpenScriptsManager: () -> Void
     var onOpenNotificationsManager: () -> Void
     var onOpenActivityHistory: () -> Void
+    var onOpenReturnBriefs: () -> Void
     var onOpenCalibrationWizard: () -> Void
+    var onOpenSignalChart: (UUID) -> Void
     var onOpenURLSchemeGuide: () -> Void
     var onOpenIntruderGallery: () -> Void
     var onResetFactoryDefaults: () -> Void
@@ -227,6 +230,24 @@ struct BLEUnlockSettingsView: View {
 
     // MARK: Tab 1 - Proximity
 
+    private func signalAction(_ title: String, icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(title)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .fixedSize()
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.07)))
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
     private var proximityTab: some View {
         VStack(alignment: .leading, spacing: 16) {
             // Live signal reference pill
@@ -236,6 +257,8 @@ struct BLEUnlockSettingsView: View {
                     .frame(width: 8, height: 8)
                 Text(store.summaryText)
                     .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .help(store.summaryText)
                 Spacer()
                 if let rssi = store.strongestRSSI {
                     SignalBarsView(
@@ -245,26 +268,14 @@ struct BLEUnlockSettingsView: View {
                         isMonitored: true
                     )
                 }
-                Button(action: {
-                    onOpenLogs()
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 11, weight: .medium))
-                        Text(t("ui_diag_button_short"))
-                            .font(.system(size: 11, weight: .medium))
+                if !store.monitoredDevices.isEmpty {
+                    signalAction(t("ui_chart_short"), icon: "waveform.path.ecg", help: t("ui_tune_title")) {
+                        if let device = store.monitoredDevices.max(by: { ($0.rssi ?? -127) < ($1.rssi ?? -127) }) {
+                            onOpenSignalChart(device.id)
+                        }
                     }
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(0.07))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .help(t("ui_view_logs"))
+                signalAction(t("ui_diag_button_short"), icon: "doc.text.magnifyingglass", help: t("ui_view_logs"), action: onOpenLogs)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -1651,6 +1662,23 @@ struct BLEUnlockSettingsView: View {
             ) {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
+                        Text(t("ui_brief_title")).font(.system(size: 13))
+                        Text(t("ui_brief_caption"))
+                            .font(.system(size: 11)).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button(action: onOpenReturnBriefs) {
+                        Text(t("ui_manage_ellipsis")).frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                SettingsRowDivider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(t("ui_activity_history_section"))
                             .font(.system(size: 13))
                         Text(
@@ -1724,6 +1752,7 @@ struct BLEUnlockSettingsView: View {
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                     }
+                    .help(t("ui_status_export_help"))
                     Spacer()
                     if store.externalStatusExportEnabled {
                         Button(t("ui_status_reveal_btn")) {
@@ -1738,6 +1767,7 @@ struct BLEUnlockSettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
+                    .accessibilityLabel(Text(t("ui_status_export_row")))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1823,6 +1853,28 @@ struct BLEUnlockSettingsView: View {
                     title: t("automatically_check_for_updates"),
                     isOn: Binding(get: { store.autoCheckUpdates }, set: { store.setAutoCheckUpdates($0) })
                 )
+                SettingsRowDivider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("quit"))
+                            .font(.system(size: 13))
+                        Text(t("ui_quit_app_caption"))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button(action: {
+                        onQuit()
+                    }) {
+                        Text(t("ui_quit_app_btn"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 SettingsRowDivider()
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {

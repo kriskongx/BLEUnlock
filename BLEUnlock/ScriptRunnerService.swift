@@ -49,6 +49,8 @@ extension AppDelegate {
 
     private func updateScriptExecutionRecord(id: UUID, output: String, exitCode: Int32? = nil, finishedAt: Date? = nil) {
         guard let idx = scriptExecutionHistory.firstIndex(where: { $0.id == id }) else { return }
+        // Never allow an in-flight live output flush to overwrite a completed record.
+        if finishedAt == nil && scriptExecutionHistory[idx].finishedAt != nil { return }
         scriptExecutionHistory[idx].output = output
         if let code = exitCode {
             scriptExecutionHistory[idx].exitCode = code
@@ -105,14 +107,31 @@ extension AppDelegate {
         for rawPath in paths {
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            if !list.contains(where: { $0.path == trimmed }) {
-                list.append(CustomScriptItem(path: trimmed, enabled: true))
-                changed = true
-            }
+            list.append(CustomScriptItem(path: trimmed, enabled: true))
+            changed = true
         }
         if changed {
             saveCustomScripts(list)
         }
+    }
+
+    func duplicateCustomScriptItem(id: UUID) {
+        var list = customScripts()
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        let source = list[idx]
+        let copy = CustomScriptItem(
+            id: UUID(),
+            path: source.path,
+            enabled: source.enabled,
+            triggers: source.triggers,
+            arguments: source.arguments,
+            useLoginShell: source.useLoginShell,
+            timeoutSeconds: source.timeoutSeconds,
+            cooldownSeconds: source.cooldownSeconds,
+            customEnv: source.customEnv
+        )
+        list.insert(copy, at: idx + 1)
+        saveCustomScripts(list)
     }
 
     func setCustomScriptItemEnabled(id: UUID, enabled: Bool) {
@@ -196,6 +215,16 @@ extension AppDelegate {
 
     func setNotifyOnScriptFailureEnabled(_ enabled: Bool) {
         prefs.set(enabled, forKey: notifyOnScriptFailureKey)
+        scheduleWebDAVAutoBackupIfNeeded()
+        notifyModernUI()
+    }
+
+    func isNotifyOnScriptSuccessEnabled() -> Bool {
+        prefs.bool(forKey: notifyOnScriptSuccessKey)
+    }
+
+    func setNotifyOnScriptSuccessEnabled(_ enabled: Bool) {
+        prefs.set(enabled, forKey: notifyOnScriptSuccessKey)
         scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
     }
@@ -332,114 +361,132 @@ extension AppDelegate {
 
         let readHandle = outPipe.fileHandleForReading
         let writeHandle = outPipe.fileHandleForWriting
+        let readFD = readHandle.fileDescriptor
+        let currentFlags = fcntl(readFD, F_GETFL)
+        if currentFlags != -1 {
+            _ = fcntl(readFD, F_SETFL, currentFlags | O_NONBLOCK)
+        }
+
+        let pipeQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.script-pipe.\(recordId.uuidString)", qos: .utility)
         var collectedData = Data()
         var truncated = false
         var lastLiveFlushUptime: TimeInterval = 0
-        let dataLock = NSLock()
-        readHandle.readabilityHandler = { [weak self] handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
-            var liveSnapshot: String? = nil
-            dataLock.lock()
-            if collectedData.count < maxCaptureBytes {
-                let remaining = maxCaptureBytes - collectedData.count
-                if chunk.count > remaining {
-                    collectedData.append(chunk.prefix(remaining))
-                    truncated = true
-                } else {
-                    collectedData.append(chunk)
-                }
-            } else {
-                truncated = true
-            }
-            let nowUp = ProcessInfo.processInfo.systemUptime
-            if nowUp - lastLiveFlushUptime >= 0.4 {
-                lastLiveFlushUptime = nowUp
-                liveSnapshot = String(data: collectedData, encoding: .utf8) ?? String(decoding: collectedData, as: UTF8.self)
-            }
-            dataLock.unlock()
+        var sourceCancelled = false
+        let readSource = DispatchSource.makeReadSource(fileDescriptor: readFD, queue: pipeQueue)
 
-            if let raw = liveSnapshot {
-                let cleaned = ANSITextCleaner.strip(raw)
-                DispatchQueue.main.async {
-                    self?.updateScriptExecutionRecord(id: recordId, output: cleaned)
+        func drainNonBlocking(flushLive: Bool) -> Bool {
+            var eof = false
+            var temp = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.read(readFD, &temp, temp.count)
+                if n > 0 {
+                    if collectedData.count < maxCaptureBytes {
+                        let remaining = maxCaptureBytes - collectedData.count
+                        let take = min(n, remaining)
+                        collectedData.append(contentsOf: temp[0..<take])
+                        if n > remaining { truncated = true }
+                    } else {
+                        truncated = true
+                    }
+                } else if n == 0 {
+                    eof = true
+                    break
+                } else {
+                    if errno == EINTR { continue }
+                    // EAGAIN/EWOULDBLOCK means no more currently-buffered bytes.
+                    break
                 }
             }
+            if flushLive {
+                let nowUp = ProcessInfo.processInfo.systemUptime
+                if nowUp - lastLiveFlushUptime >= 0.4 {
+                    lastLiveFlushUptime = nowUp
+                    let raw = String(data: collectedData, encoding: .utf8) ?? String(decoding: collectedData, as: UTF8.self)
+                    let cleaned = ANSITextCleaner.strip(raw)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.updateScriptExecutionRecord(id: recordId, output: cleaned)
+                    }
+                }
+            }
+            return eof
+        }
+
+        readSource.setEventHandler {
+            let eof = drainNonBlocking(flushLive: true)
+            if eof && !sourceCancelled {
+                sourceCancelled = true
+                readSource.cancel()
+            }
+        }
+        readSource.setCancelHandler {
+            try? readHandle.close()
         }
 
         process.terminationHandler = { [weak self] proc in
-            readHandle.readabilityHandler = nil
-            // Drain any remaining buffered bytes without risking indefinite hang from detached children
-            let tail = readHandle.availableData
-            readHandle.closeFile()
-
-            dataLock.lock()
-            if !tail.isEmpty {
-                if collectedData.count < maxCaptureBytes {
-                    let remaining = maxCaptureBytes - collectedData.count
-                    if tail.count > remaining {
-                        collectedData.append(tail.prefix(remaining))
-                        truncated = true
-                    } else {
-                        collectedData.append(tail)
-                    }
-                } else {
-                    truncated = true
-                }
-            }
-            let rawText = String(data: collectedData, encoding: .utf8) ?? String(decoding: collectedData, as: UTF8.self)
-            let wasTruncated = truncated
-            dataLock.unlock()
-
-            var cleanedOutput = ANSITextCleaner.strip(rawText)
-            if wasTruncated {
-                cleanedOutput += "\n… (output truncated at 64 KB)"
-            }
-
             let code = proc.terminationStatus
             let finishedAt = Date()
+            pipeQueue.async {
+                // Non-blocking drain avoids hanging if a detached child inherited stdout/stderr.
+                if !sourceCancelled {
+                    _ = drainNonBlocking(flushLive: false)
+                    sourceCancelled = true
+                    readSource.cancel()
+                }
+                let rawText = String(data: collectedData, encoding: .utf8) ?? String(decoding: collectedData, as: UTF8.self)
+                let wasTruncated = truncated
 
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.runningScriptProcesses.removeValue(forKey: recordId)
-                self.runningScriptTimeouts.removeValue(forKey: recordId)?.cancel()
-                let wasTimedOut = self.scriptTimedOutIDs.remove(recordId) != nil
-                let wasStopped = self.scriptManuallyStoppedIDs.remove(recordId) != nil
-
-                if wasTimedOut {
-                    cleanedOutput += (cleanedOutput.isEmpty ? "" : "\n") + "⏱ Script timed out after \(timeoutSeconds)s and was terminated."
-                } else if wasStopped {
-                    cleanedOutput += (cleanedOutput.isEmpty ? "" : "\n") + "⏹ Script stopped by user."
+                var cleanedOutput = ANSITextCleaner.strip(rawText)
+                if wasTruncated {
+                    cleanedOutput += "\n… (output truncated at 64 KB)"
                 }
 
-                let cleanedLines = cleanedOutput
-                    .components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                let snippet = cleanedLines.suffix(2).joined(separator: " | ")
-                let clippedSnippet = snippet.count > 160 ? String(snippet.prefix(160)) + "…" : snippet
-                let outputSuffix = clippedSnippet.isEmpty ? "" : " · \(clippedSnippet)"
-                let effectiveCode: Int32 = wasTimedOut ? -15 : (wasStopped ? -2 : code)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.runningScriptProcesses.removeValue(forKey: recordId)
+                    self.runningScriptTimeouts.removeValue(forKey: recordId)?.cancel()
+                    let wasTimedOut = self.scriptTimedOutIDs.remove(recordId) != nil
+                    let wasStopped = self.scriptManuallyStoppedIDs.remove(recordId) != nil
 
-                if effectiveCode == 0 {
-                    AppLogger.shared.log(.system, "脚本执行完成：\(scriptName)（事件=\(eventLabel), exit=0\(outputSuffix)）")
-                    self.recordActivity(.scriptExecuted, detail: "\(scriptName) · \(eventLabel)")
-                } else {
-                    AppLogger.shared.log(.system, "脚本退出异常：\(scriptName)（事件=\(eventLabel), exit=\(effectiveCode)\(outputSuffix)）")
-                    self.recordActivity(.scriptFailed, detail: "\(scriptName) · exit \(effectiveCode)")
-                    if !wasStopped && eventLabel != "test" && self.isNotifyOnScriptFailureEnabled() {
-                        self.dispatchScriptFailureNotification(
-                            scriptName: scriptName,
-                            eventLabel: eventLabel,
-                            exitCode: effectiveCode,
-                            summary: clippedSnippet
-                        )
+                    if wasTimedOut {
+                        cleanedOutput += (cleanedOutput.isEmpty ? "" : "\n") + "⏱ Script timed out after \(timeoutSeconds)s and was terminated."
+                    } else if wasStopped {
+                        cleanedOutput += (cleanedOutput.isEmpty ? "" : "\n") + "⏹ Script stopped by user."
                     }
+
+                    let cleanedLines = cleanedOutput
+                        .components(separatedBy: .newlines)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    let snippet = cleanedLines.suffix(2).joined(separator: " | ")
+                    let clippedSnippet = snippet.count > 160 ? String(snippet.prefix(160)) + "…" : snippet
+                    let outputSuffix = clippedSnippet.isEmpty ? "" : " · \(clippedSnippet)"
+                    let effectiveCode: Int32 = wasTimedOut ? -15 : (wasStopped ? -2 : code)
+
+                    if effectiveCode == 0 {
+                        AppLogger.shared.log(.system, "脚本执行完成：\(scriptName)（事件=\(eventLabel), exit=0\(outputSuffix)）")
+                        self.recordActivity(.scriptExecuted, detail: "\(scriptName) · \(eventLabel)")
+                        if eventLabel != "test" && self.isNotifyOnScriptSuccessEnabled() {
+                            self.dispatchScriptSuccessNotification(
+                                scriptName: scriptName,
+                                eventLabel: eventLabel,
+                                durationSeconds: max(0, finishedAt.timeIntervalSince(startedAt)),
+                                summary: clippedSnippet
+                            )
+                        }
+                    } else {
+                        AppLogger.shared.log(.system, "脚本退出异常：\(scriptName)（事件=\(eventLabel), exit=\(effectiveCode)\(outputSuffix)）")
+                        self.recordActivity(.scriptFailed, detail: "\(scriptName) · exit \(effectiveCode)")
+                        if !wasStopped && eventLabel != "test" && self.isNotifyOnScriptFailureEnabled() {
+                            self.dispatchScriptFailureNotification(
+                                scriptName: scriptName,
+                                eventLabel: eventLabel,
+                                exitCode: effectiveCode,
+                                summary: clippedSnippet
+                            )
+                        }
+                    }
+                    self.updateScriptExecutionRecord(id: recordId, output: cleanedOutput, exitCode: effectiveCode, finishedAt: finishedAt)
                 }
-                self.updateScriptExecutionRecord(id: recordId, output: cleanedOutput, exitCode: effectiveCode, finishedAt: finishedAt)
             }
         }
 
@@ -456,9 +503,10 @@ extension AppDelegate {
                 exitCode: nil,
                 output: ""
             ))
+            readSource.resume()
             try process.run()
             // Close parent-side write end so EOF arrives promptly when child exits
-            writeHandle.closeFile()
+            try? writeHandle.close()
             runningScriptProcesses[recordId] = process
 
             if timeoutSeconds > 0 {
@@ -482,9 +530,13 @@ extension AppDelegate {
             AppLogger.shared.log(.system, "已执行自定义脚本：\(scriptName)（事件=\(eventLabel)\(useLoginShell ? ", loginShell=true" : "")\(argDesc)）")
             return true
         } catch {
-            readHandle.readabilityHandler = nil
-            writeHandle.closeFile()
-            readHandle.closeFile()
+            try? writeHandle.close()
+            pipeQueue.async {
+                if !sourceCancelled {
+                    sourceCancelled = true
+                    readSource.cancel()
+                }
+            }
             AppLogger.shared.log(.system, "自定义脚本启动失败（\(scriptName)）：\(error.localizedDescription)")
             updateScriptExecutionRecord(
                 id: recordId,
@@ -499,6 +551,49 @@ extension AppDelegate {
     }
 
     @discardableResult
+    func runCustomScript(
+        item: CustomScriptItem,
+        eventLabel: String,
+        extraEnvironment: [String: String] = [:]
+    ) -> Bool {
+        let url = URL(fileURLWithPath: (item.path as NSString).expandingTildeInPath)
+        let rssiStr = lastRSSI.map(String.init) ?? ""
+        let sampleUUID = ble.monitoredUUIDs.first
+        let devName = sampleUUID.map { effectiveDisplayTitle(for: $0) } ?? ""
+        let devID = sampleUUID.map { monitoredDeviceIdentifier(uuid: $0) } ?? ""
+        let finalArgs = ScriptArgumentParser.parse(
+            item.arguments,
+            event: eventLabel,
+            rssi: rssiStr,
+            device: devName,
+            deviceID: devID
+        )
+        var env: [String: String] = [
+            "BLEUNLOCK_EVENT": eventLabel,
+            "BLEUNLOCK_RSSI": rssiStr,
+            "BLEUNLOCK_DEVICE": devName,
+            "BLEUNLOCK_DEVICE_ID": devID
+        ]
+        for (k, v) in extraEnvironment {
+            env[k] = v
+        }
+        if !item.customEnv.isEmpty {
+            for (k, v) in ScriptEnvParser.parse(item.customEnv) {
+                env[k] = v
+            }
+        }
+        return launchTrackedScript(
+            url: url,
+            scriptId: item.id,
+            eventLabel: eventLabel,
+            arguments: finalArgs,
+            extraEnvironment: env,
+            useLoginShell: item.useLoginShell,
+            timeoutSeconds: item.timeoutSeconds
+        )
+    }
+
+    @discardableResult
     func testCustomScript(at path: String, id: UUID? = nil) -> Bool {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let rssiStr = lastRSSI.map(String.init) ?? ""
@@ -509,7 +604,7 @@ extension AppDelegate {
         let parsedCustomArgs = item.map {
             ScriptArgumentParser.parse($0.arguments, event: "test", rssi: rssiStr, device: devName, deviceID: devID)
         } ?? []
-        let finalArgs = parsedCustomArgs.isEmpty ? ["test", rssiStr] : parsedCustomArgs
+        let finalArgs = parsedCustomArgs
         var env: [String: String] = [
             "BLEUNLOCK_EVENT": "test",
             "BLEUNLOCK_RSSI": rssiStr,

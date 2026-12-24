@@ -40,7 +40,7 @@ func getMACFromUUID(_ uuid: String) -> String? {
 func getNameFromMAC(_ mac: String) -> String? {
     let (plist, _) = cachedBTResources()
     guard let devcache = plist?["DeviceCache"] as? NSDictionary else { return nil }
-    guard let device = devcache[mac] as? NSDictionary else { return nil }
+    guard let device = (devcache[canonicalMAC(mac)] ?? devcache[mac]) as? NSDictionary else { return nil }
     if let name = device["Name"] as? String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed == "" { return nil }
@@ -60,16 +60,16 @@ func canonicalMAC(_ mac: String) -> String {
     return s.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
 }
 
-func findKnownDeviceByMAC(newMAC: String?, knownDevices: [UUID: Device]) -> Device? {
+func findKnownDeviceByMAC(newMAC: String?, knownDevices: [UUID: Device], excluding excludedUUID: UUID? = nil, allowSQLiteLookup: Bool = false) -> Device? {
     guard let newMAC = newMAC else { return nil }
     let normalized = canonicalMAC(newMAC)
-    // print("[BLEUnlock][MACInherit] findKnownDeviceByMAC: searching for normalized=\(normalized) in \(knownDevices.count) devices")
-    for (_, device) in knownDevices {
+    for (uuid, device) in knownDevices where uuid != excludedUUID {
         if let knownMAC = device.macAddr, canonicalMAC(knownMAC) == normalized {
             macInheritLog(" findKnownDeviceByMAC: MATCH \(normalized) via device.macAddr -> uuid=\(device.uuid.uuidString)")
             return device
         }
-        if let knownInfo = getLEDeviceInfoFromUUID(device.uuid.uuidString),
+        if allowSQLiteLookup,
+           let knownInfo = getLEDeviceInfoFromUUID(device.uuid.uuidString),
            let knownMAC2 = knownInfo.macAddr,
            canonicalMAC(knownMAC2) == normalized {
             macInheritLog(" findKnownDeviceByMAC: MATCH \(normalized) via LE-db -> uuid=\(device.uuid.uuidString)")
@@ -165,8 +165,12 @@ class Device: NSObject {
     }
 
     func appleModelDisplayName() -> String? {
-        guard normalizedName(manufacture) == "Apple Inc.", let mod = normalizedName(model) else { return nil }
-        return appleDeviceNames[mod] ?? mod
+        guard let mod = normalizedName(model) else { return nil }
+        if let mapped = appleDeviceNames[mod] {
+            return mapped
+        }
+        guard normalizedName(manufacture) == "Apple Inc." || isAppleDevice else { return nil }
+        return mod
     }
 
     func updateNameIfNeeded(_ candidate: String?) {
@@ -242,13 +246,13 @@ class Device: NSObject {
     func deviceInformationName() -> String? {
         let manu = normalizedName(manufacture)
         let mod = normalizedName(model)
+        if let mod = mod, let appleName = appleDeviceNames[mod] {
+            return appleName
+        }
         if let manu = manu {
             if let mod = mod {
                 if manu == "Apple Inc." {
-                    if let appleName = appleDeviceNames[mod] {
-                        return appleName
-                    }
-                    return mod
+                    return appleDeviceNames[mod] ?? mod
                 }
                 if mod.lowercased().hasPrefix(manu.lowercased()) {
                     return mod
@@ -494,7 +498,7 @@ class Device: NSObject {
     }
 }
 
-protocol BLEDelegate {
+protocol BLEDelegate: AnyObject {
     func newDevice(device: Device)
     func updateDevice(device: Device)
     func removeDevice(device: Device)

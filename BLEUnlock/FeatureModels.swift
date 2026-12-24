@@ -150,6 +150,38 @@ enum ClamshellUnlockGuard {
     }
 }
 
+// MARK: - Screen lock confirmation
+
+struct ScreenLockRequest {
+    enum Source: Equatable {
+        case automatic(ProximityLockReason), manual, antiTamper
+    }
+
+    enum Action: Equatable {
+        case wait, retry, confirmed, unconfirmed
+    }
+
+    let source: Source
+    let device: UUID?
+    let rssi: Int?
+    let screensaver: Bool
+    let startedAt: TimeInterval
+    private(set) var retried = false
+
+    /// A successful API call (including launching ScreenSaverEngine) only
+    /// acknowledges submission. The session itself has to become locked.
+    mutating func poll(now: TimeInterval, locked: Bool, canRetry: () -> Bool) -> Action {
+        if locked { return .confirmed }
+        let elapsed = now - startedAt
+        if screensaver { return elapsed >= 10 ? .unconfirmed : .wait }
+        if elapsed >= 4 { return .unconfirmed }
+        guard elapsed >= 2, !retried else { return .wait }
+        guard canRetry() else { return .unconfirmed }
+        retried = true
+        return .retry
+    }
+}
+
 // MARK: - Intruder / Non-BLE Unlock Alert Policy
 
 enum IntruderAlertPolicy {
@@ -332,6 +364,13 @@ struct FalseLockAdvisor {
 
     private(set) var samples: [Sample] = []
     private(set) var dismissedUntil: TimeInterval = 0
+    private(set) var scope: LearningScope?
+
+    mutating func select(_ newScope: LearningScope) {
+        guard newScope != scope else { return }
+        reset()
+        scope = newScope
+    }
 
     let rollingWindowSeconds: TimeInterval
     let triggerThresholdCount: Int
@@ -373,6 +412,7 @@ struct FalseLockAdvisor {
     mutating func reset() {
         samples.removeAll()
         dismissedUntil = 0
+        scope = nil
     }
 
     mutating func suggestion(
@@ -387,7 +427,10 @@ struct FalseLockAdvisor {
 
         let rssiValues = samples.compactMap(\.rssi).sorted()
         let median: Int? = rssiValues.isEmpty ? nil : rssiValues[rssiValues.count / 2]
-        let relaxed = max(-95, min(currentLockRSSI - 5, -50))
+        // Aim just below the observed weak signal. Limit each adjustment
+        // so an isolated deep fade cannot disable effective locking.
+        guard let median else { return nil }
+        let relaxed = max(-95, currentLockRSSI - 8, min(currentLockRSSI - 2, median - 1))
         guard relaxed < currentLockRSSI else { return nil }
         return FalseLockSuggestion(
             eventCount: samples.count,
@@ -443,6 +486,8 @@ enum ActivityEventKind: String, Codable {
     case lockedAway
     case lockedSignalLost
     case lockedManual
+    case lockedAntiTamper
+    case lockUnconfirmed
     case unlocked
     case woke
     case paused
@@ -550,6 +595,15 @@ struct AutoLockSchedule: Codable, Equatable {
 struct RSSISamplePoint: Equatable {
     let uptime: TimeInterval
     let rssi: Int
+    // Replay feeds the original calibrated input through ProximityEvidence once.
+    // The chart and CSV continue to display the median-filtered value.
+    let inputRSSI: Int
+
+    init(uptime: TimeInterval, rssi: Int, inputRSSI: Int? = nil) {
+        self.uptime = uptime
+        self.rssi = rssi
+        self.inputRSSI = inputRSSI ?? rssi
+    }
 }
 
 struct RSSIChartEventMarker: Identifiable, Equatable {
@@ -631,7 +685,14 @@ enum RSSIChartTimeRange: Int, CaseIterable, Identifiable {
 }
 
 final class RSSIHistoryStore {
-    private var samplesByUUID: [UUID: [RSSISamplePoint]] = [:]
+    private struct Buffer {
+        var points: [RSSISamplePoint] = []
+        var head: Int = 0
+
+        var activeCount: Int { points.count - head }
+    }
+
+    private var buffersByUUID: [UUID: Buffer] = [:]
     private let windowSeconds: TimeInterval
     private let maxSamplesPerDevice: Int
 
@@ -640,44 +701,54 @@ final class RSSIHistoryStore {
         self.maxSamplesPerDevice = maxSamplesPerDevice
     }
 
-    func append(uuid: UUID, rssi: Int, uptime: TimeInterval) {
-        var list = samplesByUUID[uuid] ?? []
-        // Avoid spamming duplicate timestamps faster than 0.35s unless value changed significantly
-        if let last = list.last, uptime - last.uptime < 0.35 && last.rssi == rssi {
-            return
-        }
-        list.append(RSSISamplePoint(uptime: uptime, rssi: rssi))
+    func append(uuid: UUID, rssi: Int, uptime: TimeInterval, inputRSSI: Int? = nil) {
+        // Keep real observations even when the displayed median is unchanged.
+        // Removing the buffer before mutating avoids copy-on-write duplication,
+        // and advancing a head index avoids O(n) Array shifting on every packet.
+        var buffer = buffersByUUID.removeValue(forKey: uuid) ?? Buffer()
+        buffer.points.append(RSSISamplePoint(uptime: uptime, rssi: rssi, inputRSSI: inputRSSI))
         let cutoff = uptime - windowSeconds
-        if let firstValid = list.firstIndex(where: { $0.uptime >= cutoff }), firstValid > 0 {
-            list.removeFirst(firstValid)
+        while buffer.head < buffer.points.count && buffer.points[buffer.head].uptime < cutoff {
+            buffer.head += 1
         }
-        if list.count > maxSamplesPerDevice {
-            list.removeFirst(list.count - maxSamplesPerDevice)
+        if buffer.activeCount > maxSamplesPerDevice {
+            buffer.head = buffer.points.count - maxSamplesPerDevice
         }
-        samplesByUUID[uuid] = list
+        if buffer.head >= 256 && buffer.head * 2 >= buffer.points.count {
+            buffer.points.removeFirst(buffer.head)
+            buffer.head = 0
+        }
+        buffersByUUID[uuid] = buffer
     }
 
     func samples(for uuid: UUID, now: TimeInterval, windowSeconds customWindow: TimeInterval? = nil) -> [RSSISamplePoint] {
-        guard let list = samplesByUUID[uuid] else { return [] }
+        guard let buffer = buffersByUUID[uuid], buffer.head < buffer.points.count else { return [] }
         let effectiveWindow = min(windowSeconds, max(1.0, customWindow ?? windowSeconds))
         let cutoff = now - effectiveWindow
-        return list.filter { $0.uptime >= cutoff }
+        return buffer.points[buffer.head...].filter { $0.uptime >= cutoff && $0.uptime <= now }
     }
 
     func remap(from oldUUID: UUID, to newUUID: UUID) {
-        guard oldUUID != newUUID, let existing = samplesByUUID.removeValue(forKey: oldUUID) else { return }
+        guard oldUUID != newUUID, let existing = buffersByUUID.removeValue(forKey: oldUUID) else { return }
         // Merge instead of overwrite: the new UUID may already hold samples
         // collected before the remap happened.
-        var merged = existing + (samplesByUUID[newUUID] ?? [])
+        let existingSlice = existing.head < existing.points.count ? Array(existing.points[existing.head...]) : []
+        let targetSlice: [RSSISamplePoint]
+        if let target = buffersByUUID[newUUID], target.head < target.points.count {
+            targetSlice = Array(target.points[target.head...])
+        } else {
+            targetSlice = []
+        }
+        var merged = existingSlice + targetSlice
         merged.sort { $0.uptime < $1.uptime }
         if merged.count > maxSamplesPerDevice {
             merged.removeFirst(merged.count - maxSamplesPerDevice)
         }
-        samplesByUUID[newUUID] = merged
+        buffersByUUID[newUUID] = Buffer(points: merged, head: 0)
     }
 
     func prune(keeping validUUIDs: Set<UUID>) {
-        samplesByUUID = samplesByUUID.filter { validUUIDs.contains($0.key) }
+        buffersByUUID = buffersByUUID.filter { validUUIDs.contains($0.key) }
     }
 }
 
@@ -817,6 +888,7 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var customScriptEnabled: Bool
     var customScriptsData: Data?
     var notifyOnScriptFailure: Bool?
+    var notifyOnScriptSuccess: Bool? = nil
     var eventNotificationsEnabled: Bool?
     var eventNotificationChannelsData: Data?
     var notificationQuietHours: NotificationQuietHours?
@@ -829,6 +901,7 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var antiTamperPlayAlarmSound: Bool? = nil
     var antiTamperRelockOnIntruder: Bool? = nil
     var powerUnplugAlertEnabled: Bool? = nil
+    var returnBriefSettings: ReturnBriefSettings? = nil
     var externalStatusExportEnabled: Bool? = nil
     var sanitizedSensitiveTokens: Bool?
     var defaultPausePreset: Int
@@ -1622,7 +1695,7 @@ enum ActivityHistoryInsightsBuilder {
                 if let name = normalizedTriggerDeviceName(ev.deviceName) {
                     deviceCounts[name, default: 0] += 1
                 }
-            case .lockedAway, .lockedSignalLost, .lockedManual:
+            case .lockedAway, .lockedSignalLost, .lockedManual, .lockedAntiTamper:
                 weekLocks += 1
                 if inToday { todayLocks += 1 }
                 if let name = normalizedTriggerDeviceName(ev.deviceName) {
@@ -1630,7 +1703,7 @@ enum ActivityHistoryInsightsBuilder {
                 }
             case .lockCanceled:
                 weekCanceledLocks += 1
-            case .intruded, .powerUnplugged:
+            case .intruded, .powerUnplugged, .lockUnconfirmed:
                 weekAlerts += 1
             default:
                 break

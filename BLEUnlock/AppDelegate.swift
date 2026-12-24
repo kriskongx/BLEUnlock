@@ -22,6 +22,7 @@ let autoCheckUpdatesKey = "autoCheckUpdates"
 private let legacyBundleIDMigrationKey = "legacyBundleIDMigrationComplete"
 let deviceAliasesKey = "deviceAliases"
 let deviceCachedNamesKey = "deviceCachedNames"
+let deviceCachedModelsKey = "deviceCachedModels"
 let deviceRSSIOffsetsKey = "deviceRSSIOffsets"
 let deviceRolesKey = "deviceRoles"
 let trustedWiFiSSIDsKey = "trustedWiFiSSIDs"
@@ -45,6 +46,7 @@ let defaultPausePresetKey = "defaultPausePreset"
 let topQuickActionsKey = "topQuickActions"
 let webDAVConfigKey = "webDAVConfig"
 let notifyOnScriptFailureKey = "notifyOnScriptFailure"
+let notifyOnScriptSuccessKey = "notifyOnScriptSuccess"
 let notificationQuietHoursKey = "notificationQuietHours"
 let notificationTemplateKey = "notificationTemplate"
 let intrudedOnlyWhenAwayKey = "intrudedOnlyWhenAway"
@@ -67,6 +69,18 @@ let enabledMediaAppsKey = "enabledMediaApps"
 let antiTamperPlayAlarmSoundKey = "antiTamperPlayAlarmSound"
 let antiTamperRelockOnIntruderKey = "antiTamperRelockOnIntruder"
 let prePresetSnapshotKey = "prePresetSnapshot"
+let recentDevicesKey = "recentDevices"
+let recentDevicesMaxCount = 8
+
+struct RecentDeviceRecord: Codable, Equatable {
+    var uuid: UUID
+    var title: String
+    var modelSubtitle: String?
+    var macAddr: String?
+    var manufacture: String?
+    var model: String?
+    var removedAt: Date
+}
 
 private func requestNotificationAuthorization() {
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
@@ -150,13 +164,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var pendingLockDeviceRSSI: Int?
     var automationPermissionPromptedApps: Set<ManagedMediaApp> = []
     let mediaControlQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.media-control", qos: .userInitiated)
+    var mediaResumeWorkItem: DispatchWorkItem?
     let keystrokeQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.keystrokes", qos: .userInteractive)
+    let keystrokeGenerationLock = NSLock()
+    var keystrokeGeneration: UInt64 = 0
     var systemWakeTimer: Timer?
     var wakeUnlockTimer: Timer?
     var postUnlockRetryTimer: Timer?
     var watchFallbackTimer: Timer?
     var permissionRecoveryTimer: Timer?
     var automaticLockTimer: Timer?
+    var pendingScreenLock: ScreenLockRequest?
+    var lockConfirmationTimer: Timer?
+    var automaticLockRetryAfter: TimeInterval = 0
     var lastWakeAt = 0.0
     var lastDisplayWakeRequestAt = 0.0
     var lastSystemSleepStartedAt = 0.0
@@ -199,16 +219,53 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var scriptManuallyStoppedIDs: Set<UUID> = []
     var scriptLastTriggerUptime: [UUID: TimeInterval] = [:]
     let historyIOQueue = DispatchQueue(label: "com.github.Skyearn.BLEUnlock.history-io", qos: .utility)
-    let rssiHistory = RSSIHistoryStore(windowSeconds: RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: 3600)
+    lazy var returnBriefs = ReturnBriefStore(
+        defaults: prefs, file: appSupportDirectoryURL()?.appendingPathComponent("return_briefs.json"), io: historyIOQueue
+    )
+    var briefUnlockToken: BriefUnlockObservation?
+    let rssiHistory = RSSIHistoryStore(windowSeconds: RSSIChartTimeRange.maxWindowSeconds, maxSamplesPerDevice: 10800)
     var notificationLastStatuses: [UUID: (ok: Bool, message: String)] = [:]
     var deviceAliasesCache: [String: String]? = nil
     var deviceCachedNamesCache: [String: String]? = nil
+    var deviceCachedModelsCache: [String: String]? = nil
+    private var recentDevicesLoaded = false
+    private var recentDeviceRecordsStorage: [RecentDeviceRecord] = []
+
+    /// Devices that were previously monitored and then removed. Persisted so the
+    /// popover can offer them for quick re-adding even when they are offline.
+    var recentDeviceRecords: [RecentDeviceRecord] {
+        get {
+            if !recentDevicesLoaded {
+                recentDevicesLoaded = true
+                if let data = prefs.data(forKey: recentDevicesKey),
+                   let decoded = try? JSONDecoder().decode([RecentDeviceRecord].self, from: data) {
+                    recentDeviceRecordsStorage = decoded
+                }
+            }
+            return recentDeviceRecordsStorage
+        }
+        set {
+            recentDevicesLoaded = true
+            recentDeviceRecordsStorage = newValue
+            if let data = try? JSONEncoder().encode(newValue) {
+                prefs.set(data, forKey: recentDevicesKey)
+            }
+        }
+    }
     var deviceRSSIOffsetsCache: [String: Int]? = nil
     var deviceRolesCache: [String: String]? = nil
     var ignoredAssertionProcessesCache: [String]? = nil
     var trustedAudioDevicesCache: [String]? = nil
     var enabledMediaAppsCache: Set<ManagedMediaApp>? = nil
     var falseLockAdvisor = FalseLockAdvisor()
+    var signalLearning = SignalLearningStore()
+    var replayStart = ProcessInfo.processInfo.systemUptime
+    var replayGuards: [ReplayGuardSample] = []
+    var cachedAmbientLockBlocked = false
+    var lastAmbientBlockerCheckUptime: TimeInterval = 0
+    var ambientBlockerCheckInFlight = false
+    var lastAutoLockScope: LearningScope?
+    var tuningUndo: TuningUndo?
     var lastAutoLockAt: TimeInterval = 0
     var lastAutoLockRSSI: Int? = nil
     var autoLockScheduleCache: AutoLockSchedule? = nil
@@ -223,6 +280,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var activeWiFiProfileSnapshot: WiFiProfile? = nil
     var manualProfileOverrideID: UUID? = nil
     var suppressedAutoProfileSSID: String? = nil
+    var suppressedAutoProfileID: UUID? = nil
     var autoLockPausedByWiFiProfile = false
     var wifiProfileTimer: Timer? = nil
 
@@ -241,6 +299,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var suppressAutoBackupScheduling = false
     var webDAVPasswordCache: String? = nil
     var backupCryptoPassphraseCache: String? = nil
+    // Updated by the background Keychain probe. Keeping this as cached state is
+    // important because SecItemCopyMatching can block the main thread while
+    // SecurityAgent is waiting for an ACL decision.
+    var keychainSilentAuthorizationNeedsReview = false
+    // Keychain presence is refreshed off the main thread. UI code must read
+    // this cached value instead of opening a Security.framework query during
+    // menu or window construction.
+    var keychainStoredPasswordPresence = false
+    var keychainStoredPasswordPresenceKnown = false
+    var keychainBackupPassphrasePresence = false
+    var keychainBackupPassphrasePresenceKnown = false
+    var keychainWebDAVPasswordPresence = false
+    var keychainWebDAVPasswordPresenceKnown = false
     var quickActionsCache: [QuickActionConfig]? = nil
     var wifiLocationManager: CLLocationManager? = nil
     var appLockGuardRulesCache: [AppLockGuardRule]? = nil
@@ -274,6 +345,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 if ble.devices[uuid] == nil {
                     let device = Device(uuid: uuid)
                     device.macAddr = mac
+                    restoreCachedDeviceModelIfNeeded(for: device)
                     ble.devices[uuid] = device
                 } else {
                     macInheritLog("  device already exists in ble.devices")
@@ -286,26 +358,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // Without an entry, findKnownDeviceByMAC cannot correlate a newly
         // discovered peripheral against a monitored device whose BLE UUID
         // has rotated since the last session.
+        var assignedMACs = Set(ble.devices.values.compactMap { $0.macAddr.map(canonicalMAC) })
+        let recentMACs = Set(recentDeviceRecords.compactMap { $0.macAddr.map(canonicalMAC) })
+        var missingUUIDs: [UUID] = []
         for uuid in uuids where ble.devices[uuid] == nil {
             let device = Device(uuid: uuid)
-            if let info = getLEDeviceInfoFromUUID(uuid.uuidString) {
-                device.macAddr = info.macAddr
-                macInheritLog("LE-db: uuid=\(uuid.uuidString) -> mac=\(info.macAddr ?? "nil")")
+            if let info = getLEDeviceInfoFromUUID(uuid.uuidString), let mac = info.macAddr {
+                device.macAddr = mac
+                assignedMACs.insert(canonicalMAC(mac))
+                macInheritLog("LE-db: uuid=\(uuid.uuidString) -> mac=\(mac)")
             } else {
-                macInheritLog("LE-db: uuid=\(uuid.uuidString) -> NO MATCH in LE database, checking persistence...")
-                // Fallback: check if any persisted MAC maps to a DIFFERENT UUID — 
-                // this means the UUID rotated since last persist. Inject the MAC.
-                for (mac, savedUUID) in savedMACToUUID {
-                    if !uuids.contains(UUID(uuidString: savedUUID) ?? UUID()) {
-                        macInheritLog("  INJECT orphan MAC=\(mac) (was \(savedUUID)) into \(uuid.uuidString)")
-                        device.macAddr = mac
-                        break
-                    }
-                }
+                missingUUIDs.append(uuid)
             }
+            restoreCachedDeviceModelIfNeeded(for: device)
             ble.devices[uuid] = device
-            if device.macAddr == nil {
-                macInheritLog("  WARNING: uuid=\(uuid.uuidString) has NO macAddr after all lookups")
+        }
+        // Only inject an orphan persisted MAC when there is strictly 1 unassigned
+        // monitored UUID and 1 unambiguous valid orphan MAC (not owned by another
+        // monitored or recent device).
+        if missingUUIDs.count == 1, let targetUUID = missingUUIDs.first {
+            let orphanMACs = savedMACToUUID.compactMap { (mac, savedUUIDStr) -> String? in
+                guard let savedUUID = UUID(uuidString: savedUUIDStr), !uuids.contains(savedUUID) else { return nil }
+                let norm = canonicalMAC(mac)
+                guard !assignedMACs.contains(norm), !recentMACs.contains(norm) else { return nil }
+                return mac
+            }
+            if orphanMACs.count == 1, let device = ble.devices[targetUUID] {
+                device.macAddr = orphanMACs[0]
+                restoreCachedDeviceModelIfNeeded(for: device)
+                macInheritLog("  INJECT unique orphan MAC=\(orphanMACs[0]) into \(targetUUID.uuidString)")
             }
         }
     }
@@ -331,6 +412,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func newDevice(device: Device) {
+        restoreCachedDeviceModelIfNeeded(for: device)
+        rememberDeviceModel(for: device)
         rememberFriendlyDeviceName(for: device)
         // MAC correlation: if unmonitored device shares MAC with a monitored one, merge.
         // Try resolving MAC first (cached Bluetooth plist lookup, near-zero cost).
@@ -393,6 +476,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
     
     func updateDevice(device: Device) {
+        restoreCachedDeviceModelIfNeeded(for: device)
+        rememberDeviceModel(for: device)
         rememberFriendlyDeviceName(for: device)
         macInheritLog("updateDevice: uuid=\(device.uuid.uuidString) mac=\(device.macAddr ?? "nil") isMonitored=\(ble.isMonitoring(uuid: device.uuid))")
         // MAC-based merge: unmonitored device that just resolved MAC matching a monitored one
@@ -437,6 +522,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     func replaceMonitoredDevice(oldUUID: UUID, with newDevice: Device) {
         rssiHistory.remap(from: oldUUID, to: newDevice.uuid)
+        signalLearning.remap(from: oldUUID, to: newDevice.uuid)
+        if lastAutoLockScope?.device == oldUUID { lastAutoLockScope?.device = newDevice.uuid }
         migrateDeviceCustomizations(from: oldUUID, to: newDevice)
         rememberFriendlyDeviceName(for: newDevice)
         macInheritLog("replaceMonitoredDevice: old=\(oldUUID.uuidString) -> new=\(newDevice.uuid.uuidString) mac=\(newDevice.macAddr ?? "nil") isMonitored=\(ble.isMonitoring(uuid: oldUUID))")
@@ -569,7 +656,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 )
             }
         case .rescanDevices:
-            ble.scanForPeripherals()
+            ble.retryMissingDeviceInfoProbes()
             if let ui = modernUI {
                 ui.showStatusToast(
                     symbol: "dot.radiowaves.left.and.right",
@@ -702,7 +789,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                    let lastRun = scriptLastTriggerUptime[item.id],
                    nowUp - lastRun < Double(item.cooldownSeconds) {
                     let remain = Int(ceil(Double(item.cooldownSeconds) - (nowUp - lastRun)))
-                    AppLogger.shared.log(.system, "跳过脚本（冷却中，剩余 \(remain)s）：\(item.displayName)")
+                    AppLogger.shared.log(.system, "跳过脚本（冷却中，剩余 \(remain)s）：\(item.displayLabel)")
                     continue
                 }
                 scriptLastTriggerUptime[item.id] = nowUp
@@ -713,7 +800,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                     device: devName,
                     deviceID: devID
                 )
-                let finalArgs = customArgs.isEmpty ? defaultArguments : customArgs
+                // A custom script with no configured arguments receives no
+                // positional arguments. Event/RSSI/device context is still
+                // available via BLEUNLOCK_* environment variables or explicit
+                // {event}/{rssi}/{device}/{id} placeholders.
+                let finalArgs = customArgs
                 let url = URL(fileURLWithPath: (item.path as NSString).expandingTildeInPath)
                 var itemEnv = env
                 if !item.customEnv.isEmpty {
@@ -743,39 +834,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
     }
 
-    func lockOrSaveScreenAsync() {
-        DispatchQueue.main.async {
-            self.lockOrSaveScreen()
-        }
-    }
-
-    func lockOrSaveScreen() {
-        if prefs.bool(forKey: "screensaver") {
-            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app"))
-        } else {
-            if SACLockScreenImmediate() != 0 {
-                bleDebugLog("Failed to lock screen")
-            }
-            if prefs.bool(forKey: "sleepDisplay") {
-                bleDebugLog("sleep display")
-                sleepDisplay()
-            }
-        }
+    func notifyLockUnconfirmed() {
+        enqueueNotification(identifier: lockNotificationID + ".unconfirmed", kind: .lock,
+                            title: "BLEUnlock", subtitle: t("ui_lock_unconfirmed"),
+                            informativeText: t("ui_lock_check_screen"))
     }
 
     func updatePresence(shouldUnlock: Bool, shouldLock: Bool, reason: String, device: UUID?, deviceRSSI: Int?) {
+        if !shouldLock { automaticLockRetryAfter = 0 }
+        guard pendingScreenLock == nil else { return }
         let screenAlreadyLocked = isScreenLocked()
+        observeBriefPresence(shouldLock: shouldLock, reason: reason, locked: screenAlreadyLocked)
         let isIdleUnlockedCloseHeartbeat = (reason == "close" && shouldUnlock && !shouldLock && !screenAlreadyLocked && !displaySleep && !inScreensaver)
         if !isIdleUnlockedCloseHeartbeat {
             let devLabel = device.map { effectiveDisplayTitle(for: $0) } ?? "aggregate"
             AppLogger.shared.log(.bluetooth, "接近状态变化：shouldUnlock=\(shouldUnlock), shouldLock=\(shouldLock), reason=\(reason), device=\(devLabel), rssi=\(deviceRSSI.map { "\($0) dBm" } ?? "nil")", dedupWindow: 2)
         }
-        if manualLock && shouldLock {
+        if manualLock && shouldLock && !shouldUnlock {
             manualLock = false
             manualLockGraceUntil = 0
-            if shouldUnlock {
-                return
-            }
         }
 
         // Lock takes precedence while unlocked (required for "anyAway" with
@@ -849,74 +926,82 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         evaluateAutomaticLock()
     }
 
-    private func executeConfirmedAutomaticLock(reason: ProximityLockReason, device: UUID?, deviceRSSI: Int?) {
-        preLockCountdownActive = false
-        pendingLockDevice = nil
-        pendingLockDeviceRSSI = nil
-        lastAutoLockAt = ProcessInfo.processInfo.systemUptime
-        lastAutoLockRSSI = deviceRSSI
-        cancelAutomaticLockChecks()
-        pauseNowPlaying()
-        muteAudioIfConfigured()
-        lockOrSaveScreen()
-        notifyUser(reason.rawValue)
-        runScript(reason.rawValue, device: device, deviceRSSI: deviceRSSI)
-        recordActivity(reason == .lost ? .lockedSignalLost : .lockedAway, device: device, rssi: deviceRSSI)
+    func automaticLockBlocker() -> String? {
+        // Defer automatic lock when user explicitly paused auto-lock, outside schedule, snoozed a countdown,
+        // is on a trusted Wi-Fi network, is in an active call, or is presenting/watching fullscreen video.
+        if autoLockPaused {
+            return "暂缓锁屏：自动锁屏当前处于暂停状态"
+        }
+        let schedule = autoLockSchedule()
+        if !schedule.isActive(at: Date()) {
+            return "暂缓锁屏：当前不在自动锁屏生效时段内（\(schedule.formattedRange)）"
+        }
+        if ProcessInfo.processInfo.systemUptime < preLockSnoozeUntil {
+            let rem = Int(ceil(preLockSnoozeUntil - ProcessInfo.processInfo.systemUptime))
+            return "暂缓锁屏：手动取消倒计时后的冷静期（剩余 \(rem)s）"
+        }
+        if let ssid = activeTrustedWiFiSSID() {
+            return "暂缓锁屏：当前已连接受信任 Wi-Fi（\(ssid)）"
+        }
+        if let audioDev = activeTrustedAudioDeviceName() {
+            return "暂缓锁屏：当前已连接受信任音频设备（\(audioDev)）"
+        }
+        if let appRule = activeAppLockGuardRule() {
+            return "暂缓锁屏：应用白名单命中「\(appRule.appName)」（\(appRule.matchMode.rawValue)）"
+        }
+        if isPreventLockDuringCallEnabled(), let media = activeCallMediaDescription() {
+            return "暂缓锁屏：检测到通话设备占用（\(media)）"
+        }
+        if prefs.bool(forKey: preventLockDuringPresentationKey),
+           let assertion = activeDisplaySleepAssertion() {
+            return "暂缓锁屏：检测到防休眠断言 \(assertion.processName)（\(assertion.assertionName)）"
+        }
+        return nil
+    }
+
+    private func automaticLockDeferred() -> Bool {
+        syncAutoLockPauseExpiration()
+        let blocker = automaticLockBlocker()
+        let now = ProcessInfo.processInfo.systemUptime
+        cachedAmbientLockBlocked = blocker != nil
+        lastAmbientBlockerCheckUptime = now
+        captureReplayGuards(at: now, locked: false, blocked: blocker != nil)
+        if let message = blocker {
+            AppLogger.shared.log(.lock, message, dedupWindow: 15)
+            return true
+        }
+        return false
+    }
+
+    private func discardUnlockedPendingBrief() {
+        if let active = returnBriefs.active, !active.isLocked, !active.hasAlerts {
+            returnBriefs.discardActive()
+        }
+    }
+
+    /// Re-evaluate the live evidence and guards after a countdown or before a retry.
+    func currentAutomaticLockTrigger() -> BLE.AutomaticLockTrigger? {
+        guard !systemSleep, !manualLock, ble.shouldLock, ble.lockRSSI != ble.LOCK_DISABLED,
+              !isScreenLocked(), !automaticLockDeferred() else { return nil }
+        let idle = SystemContextDetector.secondsSinceLastUserInput()
+        guard !UserActivityIdleGuard.shouldDeferLock(
+            enabled: prefs.bool(forKey: "preventLockWhileActive"),
+            idleSeconds: idle, graceSeconds: userActivityGraceSeconds(), lockDelay: ble.proximityTimeout
+        ) else { return nil }
+        return ble.automaticLockTrigger(idleSeconds: idle, protectWhileActive: false)
     }
 
     func evaluateAutomaticLock() {
-        guard !systemSleep, !manualLock, ble.shouldLock,
+        guard pendingScreenLock == nil, !systemSleep, !manualLock, ble.shouldLock,
               ble.lockRSSI != ble.LOCK_DISABLED, !isScreenLocked() else {
             pendingLockDevice = nil
             pendingLockDeviceRSSI = nil
             cancelAutomaticLockChecks()
             return
         }
-        // Reconcile wall-clock pause expiration before evaluating auto-lock.
-        syncAutoLockPauseExpiration()
-        // Defer automatic lock when user explicitly paused auto-lock, outside schedule, snoozed a countdown,
-        // is on a trusted Wi-Fi network, is in an active call, or is presenting/watching fullscreen video.
-        if autoLockPaused {
-            AppLogger.shared.log(.lock, "暂缓锁屏：自动锁屏当前处于暂停状态", dedupWindow: 15)
+        if ProcessInfo.processInfo.systemUptime < automaticLockRetryAfter || automaticLockDeferred() {
             cancelPreLockCountdownIfNeeded()
-            return
-        }
-        let schedule = autoLockSchedule()
-        if !schedule.isActive(at: Date()) {
-            AppLogger.shared.log(.lock, "暂缓锁屏：当前不在自动锁屏生效时段内（\(schedule.formattedRange)）", dedupWindow: 30)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if ProcessInfo.processInfo.systemUptime < preLockSnoozeUntil {
-            let rem = Int(ceil(preLockSnoozeUntil - ProcessInfo.processInfo.systemUptime))
-            AppLogger.shared.log(.lock, "暂缓锁屏：手动取消倒计时后的冷静期（剩余 \(rem)s）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if let ssid = activeTrustedWiFiSSID() {
-            AppLogger.shared.log(.lock, "暂缓锁屏：当前已连接受信任 Wi-Fi（\(ssid)）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if let audioDev = activeTrustedAudioDeviceName() {
-            AppLogger.shared.log(.lock, "暂缓锁屏：当前已连接受信任音频设备（\(audioDev)）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if let appRule = activeAppLockGuardRule() {
-            AppLogger.shared.log(.lock, "暂缓锁屏：应用白名单命中「\(appRule.appName)」（\(appRule.matchMode.rawValue)）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if isPreventLockDuringCallEnabled(), let media = activeCallMediaDescription() {
-            AppLogger.shared.log(.lock, "暂缓锁屏：检测到通话设备占用（\(media)）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
-            return
-        }
-        if prefs.bool(forKey: preventLockDuringPresentationKey),
-           let assertion = activeDisplaySleepAssertion() {
-            AppLogger.shared.log(.lock, "暂缓锁屏：检测到防休眠断言 \(assertion.processName)（\(assertion.assertionName)）", dedupWindow: 15)
-            cancelPreLockCountdownIfNeeded()
+            discardUnlockedPendingBrief()
             return
         }
         // Countdown HUD is already running; wait for it to finish or cancel.
@@ -933,6 +1018,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             graceSeconds: activityGrace,
             lockDelay: ble.proximityTimeout
         ) {
+            discardUnlockedPendingBrief()
             let effectiveThreshold = Int(UserActivityIdleGuard.effectiveThreshold(graceSeconds: activityGrace, lockDelay: ble.proximityTimeout))
             if ble.automaticLockReason(idleSeconds: 999, protectWhileActive: false) != nil {
                 AppLogger.shared.log(.lock, "暂缓锁屏：正在使用键鼠（空闲 \(Int(idle))s < 需 \(effectiveThreshold)s）", dedupWindow: 10)
@@ -952,11 +1038,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             AppLogger.shared.log(.lock, "满足自动锁屏条件（原因=\(reason.rawValue), 设备=\(devName), 信号=\(rssiText), 空闲=\(Int(idle))s, 倒计时=\(isPreLockCountdownEnabled() ? "\(countdownSecs)s" : "关")）")
             if isPreLockCountdownEnabled(), let ui = modernUI {
                 preLockCountdownActive = true
+                let scope = device.map { learningScope(for: $0) }
                 ui.showPreLockCountdown(
                     seconds: countdownSecs,
                     onCancel: { [weak self] in
                         guard let self = self else { return }
                         self.preLockCountdownActive = false
+                        self.discardUnlockedPendingBrief()
                         let snoozeSecs = self.preLockSnoozeSeconds()
                         if snoozeSecs > 0 {
                             self.preLockSnoozeUntil = ProcessInfo.processInfo.systemUptime + Double(snoozeSecs)
@@ -965,69 +1053,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                             self.preLockSnoozeUntil = 0
                             AppLogger.shared.log(.lock, "用户取消了锁屏倒计时")
                         }
-                        self.falseLockAdvisor.recordCountdownCanceled(
-                            at: ProcessInfo.processInfo.systemUptime,
-                            rssi: deviceRSSI
-                        )
+                        if reason == .away, let scope, let rssi = deviceRSSI {
+                            self.signalLearning.record(.correction, rssi: rssi, for: scope)
+                            if scope.profile == self.activeWiFiProfileID {
+                                self.falseLockAdvisor.select(scope)
+                                self.falseLockAdvisor.recordCountdownCanceled(
+                                    at: ProcessInfo.processInfo.systemUptime, rssi: rssi
+                                )
+                            }
+                        }
                         self.recordActivity(.lockCanceled, device: device, rssi: deviceRSSI)
                     },
                     onComplete: { [weak self] in
                         guard let self = self, self.preLockCountdownActive else { return }
-                        self.syncAutoLockPauseExpiration()
-                        guard !self.systemSleep, !self.manualLock, !self.autoLockPaused,
-                              self.ble.shouldLock, !self.isScreenLocked() else {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时状态已变更，放弃锁屏")
+                        self.preLockCountdownActive = false
+                        guard let trigger = self.currentAutomaticLockTrigger() else {
+                            self.discardUnlockedPendingBrief()
+                            AppLogger.shared.log(.lock, "倒计时结束时锁屏条件已变化，放弃锁屏")
                             return
                         }
-                        if !self.autoLockSchedule().isActive(at: Date()) {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时不在生效时段内，放弃锁屏")
-                            return
-                        }
-                        if let ssid = self.activeTrustedWiFiSSID() {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时已连接受信任 Wi-Fi（\(ssid)），放弃锁屏")
-                            return
-                        }
-                        if let audioDev = self.activeTrustedAudioDeviceName() {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时已连接受信任音频设备（\(audioDev)），放弃锁屏")
-                            return
-                        }
-                        if let appRule = self.activeAppLockGuardRule() {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时命中应用白名单「\(appRule.appName)」，放弃锁屏")
-                            return
-                        }
-                        if self.isPreventLockDuringCallEnabled(), let media = self.activeCallMediaDescription() {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时检测到通话占用（\(media)），放弃锁屏")
-                            return
-                        }
-                        if self.prefs.bool(forKey: preventLockDuringPresentationKey),
-                           let assertion = self.activeDisplaySleepAssertion() {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时结束时检测到防休眠断言 \(assertion.processName)，放弃锁屏")
-                            return
-                        }
-                        if UserActivityIdleGuard.shouldDeferLock(
-                            enabled: self.prefs.bool(forKey: "preventLockWhileActive"),
-                            idleSeconds: SystemContextDetector.secondsSinceLastUserInput(),
-                            graceSeconds: self.userActivityGraceSeconds(),
-                            lockDelay: self.ble.proximityTimeout
-                        ) {
-                            self.preLockCountdownActive = false
-                            AppLogger.shared.log(.lock, "倒计时期间检测到键鼠活跃输入，已自动放弃锁屏")
-                            return
-                        }
-                        AppLogger.shared.log(.lock, "倒计时结束，执行锁屏（\(reason.rawValue)）")
-                        self.executeConfirmedAutomaticLock(reason: reason, device: device, deviceRSSI: deviceRSSI)
+                        self.requestScreenLock(.automatic(trigger.reason), device: trigger.device, rssi: trigger.rssi)
                     }
                 )
             } else {
                 AppLogger.shared.log(.lock, "立即执行锁屏（\(reason.rawValue)）")
-                executeConfirmedAutomaticLock(reason: reason, device: device, deviceRSSI: deviceRSSI)
+                requestScreenLock(.automatic(reason), device: device, rssi: deviceRSSI)
             }
             return
         }
@@ -1047,17 +1097,107 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func toggleMonitoredDevice(uuid: UUID) {
         var uuids = ble.monitoredUUIDs
         if uuids.contains(uuid) {
+            let record = makeRecentDeviceRecord(for: uuid)
             uuids.remove(uuid)
+            monitorDevices(uuids: uuids)
+            saveMonitoredUUIDs(uuids)
+            if let record { rememberRecentDevice(record) }
+            scheduleWebDAVAutoBackupIfNeeded()
         } else {
+            let record = recentRecord(matching: uuid, mac: ble.devices[uuid]?.macAddr)
+            if let record, ble.devices[uuid] == nil {
+                seedDeviceFromRecent(record, uuid: uuid)
+            }
+            forgetRecentDevice(uuid: uuid, mac: ble.devices[uuid]?.macAddr ?? record?.macAddr)
             uuids.insert(uuid)
+            monitorDevices(uuids: uuids)
+            saveMonitoredUUIDs(uuids)
+            scheduleWebDAVAutoBackupIfNeeded()
         }
-        saveMonitoredUUIDs(uuids)
-        persistDeviceMACs()
-        monitorDevices(uuids: uuids)
-        scheduleWebDAVAutoBackupIfNeeded()
+    }
+
+    private func makeRecentDeviceRecord(for uuid: UUID) -> RecentDeviceRecord? {
+        let device = ble.devices[uuid]
+        if device == nil {
+            // Still record using the last known title / LE database MAC when possible.
+            guard let fallbackTitle = Optional(monitoredDeviceTitle(uuid: uuid)),
+                  fallbackTitle != uuid.uuidString else { return nil }
+            let mac = getLEDeviceInfoFromUUID(uuid.uuidString)?.macAddr
+            return RecentDeviceRecord(uuid: uuid, title: fallbackTitle, modelSubtitle: nil,
+                                      macAddr: mac, manufacture: nil, model: nil, removedAt: Date())
+        }
+        guard let device = device else { return nil }
+        let title = device.displayPrimaryTitle()
+        let mac = device.macAddr ?? getLEDeviceInfoFromUUID(uuid.uuidString)?.macAddr
+        return RecentDeviceRecord(
+            uuid: uuid,
+            title: title,
+            modelSubtitle: device.displayModelSubtitle(),
+            macAddr: mac,
+            manufacture: device.manufacture,
+            model: device.model,
+            removedAt: Date()
+        )
+    }
+
+    private func recentRecord(matching uuid: UUID, mac: String?) -> RecentDeviceRecord? {
+        let targetMAC = mac.map(canonicalMAC)
+        return recentDeviceRecords.first { item in
+            if item.uuid == uuid { return true }
+            if let targetMAC, let m = item.macAddr, canonicalMAC(m) == targetMAC { return true }
+            return false
+        }
+    }
+
+    private func rememberRecentDevice(_ record: RecentDeviceRecord) {
+        var list = recentDeviceRecords
+        let newMAC = record.macAddr.map(canonicalMAC)
+        list.removeAll { item in
+            if item.uuid == record.uuid { return true }
+            if let newMAC, let m = item.macAddr, canonicalMAC(m) == newMAC { return true }
+            return false
+        }
+        list.insert(record, at: 0)
+        if list.count > recentDevicesMaxCount {
+            list = Array(list.prefix(recentDevicesMaxCount))
+        }
+        recentDeviceRecords = list
+    }
+
+    private func forgetRecentDevice(uuid: UUID, mac: String?) {
+        let targetMAC = mac.map(canonicalMAC)
+        let list = recentDeviceRecords
+        let filtered = list.filter { item in
+            if item.uuid == uuid { return false }
+            if let targetMAC, let m = item.macAddr, canonicalMAC(m) == targetMAC { return false }
+            return true
+        }
+        if filtered.count != list.count { recentDeviceRecords = filtered }
+    }
+
+    func clearRecentDevices() {
+        recentDevicesLoaded = true
+        recentDeviceRecordsStorage = []
+        prefs.removeObject(forKey: recentDevicesKey)
+    }
+
+    private func seedDeviceFromRecent(_ record: RecentDeviceRecord, uuid: UUID) {
+        let device = Device(uuid: uuid)
+        device.blName = record.title
+        device.macAddr = record.macAddr
+        device.manufacture = record.manufacture
+        device.model = record.model
+        device.isVisible = false
+        ble.devices[uuid] = device
+        if !deviceInsertionOrder.contains(uuid) {
+            deviceInsertionOrder.append(uuid)
+        }
     }
 
     func monitorDevices(uuids: Set<UUID>) {
+        if uuids.isEmpty { returnBriefs.discardActive() }
+        startReplaySegment()
+        rssiHistory.prune(keeping: uuids)
         connected = false
         statusItem.button?.image = NSImage(named: "StatusBarDisconnected")
         ble.startMonitor(uuids: uuids)
@@ -1066,22 +1206,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func errorModal(_ msg: String, info: String? = nil) {
-        let alert = NSAlert()
-        alert.messageText = msg
-        alert.informativeText = info ?? ""
-        alert.window.title = "BLEUnlock"
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        let present = {
+            let alert = NSAlert()
+            alert.messageText = msg
+            alert.informativeText = info ?? ""
+            alert.window.title = "BLEUnlock"
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        if Thread.isMainThread {
+            present()
+        } else {
+            DispatchQueue.main.async(execute: present)
+        }
     }
 
     func infoModal(_ msg: String, info: String? = nil) {
-        let alert = NSAlert()
-        alert.messageText = msg
-        alert.informativeText = info ?? ""
-        alert.window.title = "BLEUnlock"
-        alert.addButton(withTitle: t("ok"))
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        let present = {
+            let alert = NSAlert()
+            alert.messageText = msg
+            alert.informativeText = info ?? ""
+            alert.window.title = "BLEUnlock"
+            alert.addButton(withTitle: t("ok"))
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        if Thread.isMainThread {
+            present()
+        } else {
+            DispatchQueue.main.async(execute: present)
+        }
     }
 
     func showPauseNowPlayingNoticeIfNeeded() {
@@ -1239,6 +1393,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         setWakeWithoutUnlockingValue(flags.wakeWithoutUnlocking)
         setTriggerWatchUnlockValue(flags.triggerWatchUnlock)
         setAdaptiveUnlockFallbackValue(flags.adaptiveWatchFallback)
+        if activeWiFiProfileID != nil, activeWiFiProfileSnapshot?.unlockModeRaw == nil {
+            updateBaseProfileSnapshotUnlockMode(flags: flags)
+        }
         syncActiveWiFiProfileIfNeeded { profile in
             if profile.unlockModeRaw != nil {
                 profile.unlockModeRaw = mode.rawValue
@@ -1270,6 +1427,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     func setPassiveModeValue(_ value: Bool) {
         prefs.set(value, forKey: "passiveMode")
+        if ble.passiveMode != value { startReplaySegment() }
         ble.setPassiveMode(value)
         scheduleWebDAVAutoBackupIfNeeded()
         notifyModernUI()
@@ -1321,18 +1479,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     @objc func lockNow() {
-        guard !isScreenLocked() else { return }
-        manualLock = true
-        let grace = manualLockGraceSeconds()
-        manualLockGraceUntil = grace > 0 ? ProcessInfo.processInfo.systemUptime + Double(grace) : 0
-        cancelPreLockCountdownIfNeeded()
-        pauseNowPlaying()
-        muteAudioIfConfigured()
-        lockOrSaveScreenAsync()
-        runScript("manual")
-        recordActivity(.lockedManual)
+        requestScreenLock(.manual)
     }
-    
+
     @objc func showAboutBox() {
         modernUI?.openAboutDialog()
     }
@@ -1418,7 +1567,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             return false
         }
 
-        let key = kAXTrustedCheckOptionPrompt.takeRetainedValue() as String
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let trusted = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
         if !trusted {
             // Sometimes Prompt option above doesn't register the app in Accessibility.
@@ -1677,15 +1826,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             ble.lockOnSignalLoss = prefs.bool(forKey: "lockOnSignalLoss")
         }
         // Clean up all legacy login items and sync pref with actual registration state.
+        let initialLaunchAtLogin = prefs.bool(forKey: "launchAtLogin")
         smdQueue.async { [weak self] in
             guard let self = self else { return }
             self.cleanupAllLegacyLoginItems()
             if #available(macOS 13.0, *) {
                 let status = SMAppService.mainApp.status
                 let registered = (status == .enabled || status == .requiresApproval)
-                if registered != self.prefs.bool(forKey: "launchAtLogin") {
+                if registered != initialLaunchAtLogin {
                     self.prefs.set(registered, forKey: "launchAtLogin")
+                    DispatchQueue.main.async { [weak self] in
+                        self?.notifyModernUI()
+                    }
                 }
+            } else if initialLaunchAtLogin {
+                _ = self.setLaunchAtLogin(true, showErrors: false)
             }
         }
 
@@ -1703,28 +1858,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         ble.deviceRoleProvider = { [weak self] uuid in
             self?.deviceRole(for: uuid) ?? .both
         }
-        ble.onCalibratedRSSI = { [weak self] uuid, rssi in
-            self?.rssiHistory.append(uuid: uuid, rssi: rssi, uptime: ProcessInfo.processInfo.systemUptime)
+        ble.externalMACConflictChecker = { [weak self] canonicalMACAddr, device in
+            self?.hasExternalMACConflict(canonicalMACAddr: canonicalMACAddr, for: device) ?? false
+        }
+        ble.onCalibratedRSSI = { [weak self] uuid, input, filtered, now in
+            self?.observeSignal(uuid, input: input, filtered: filtered, now: now)
         }
         loadPersistedActivityHistory()
+        // A launch on an open desktop is not evidence of a successful unlock.
+        if !isScreenLocked() { returnBriefs.discardActive() }
         loadPersistedScriptHistory()
         loadPersistedNotificationHistory()
         updateWiFiProfileMonitorTimer()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.evaluateActiveWiFiProfile(showToast: false)
             self?.verifyKeychainAuthorizationOnDesktopIfNeeded()
-        }
-        let monitoredUUIDs = loadMonitoredUUIDs()
-        // Resolve MAC addresses for monitored devices at startup so cross-correlation works
-        if !monitoredUUIDs.isEmpty {
-            resolveMonitoredMACsOnStartup(uuids: monitoredUUIDs)
-        }
-        if !monitoredUUIDs.isEmpty {
-            monitorDevices(uuids: monitoredUUIDs)
-        } else if !prefs.bool(forKey: hasCompletedOnboardingKey) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                self?.modernUI?.openOnboardingWizard()
-            }
         }
         if prefs.object(forKey: "unlockDeviceLogic") != nil,
            let logic = UnlockDeviceLogic(rawValue: prefs.integer(forKey: "unlockDeviceLogic")) {
@@ -1762,6 +1910,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             ble.proximityTimeout = Double(lockDelay)
         }
 
+        let monitoredUUIDs = loadMonitoredUUIDs()
+        // Resolve MAC addresses for monitored devices at startup so cross-correlation works
+        if !monitoredUUIDs.isEmpty {
+            resolveMonitoredMACsOnStartup(uuids: monitoredUUIDs)
+            monitorDevices(uuids: monitoredUUIDs)
+        } else if !prefs.bool(forKey: hasCompletedOnboardingKey) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.modernUI?.openOnboardingWizard()
+            }
+        }
+
         let notificationCenter = UNUserNotificationCenter.current()
         notificationCenter.delegate = self
         requestNotificationAuthorization()
@@ -1784,15 +1943,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         dnc.addObserver(self, selector: #selector(onScreensaverStart), name: NSNotification.Name(rawValue: "com.apple.screensaver.didstart"), object: nil)
         dnc.addObserver(self, selector: #selector(onScreensaverStop), name: NSNotification.Name(rawValue: "com.apple.screensaver.didstop"), object: nil)
 
-        if ble.unlockRSSI != ble.UNLOCK_DISABLED && !prefs.bool(forKey: "wakeWithoutUnlocking") && fetchPassword() == nil {
-            askPassword()
-        }
-        if prefs.bool(forKey: "launchAtLogin") {
-            // setLaunchAtLogin may block on smd XPC; use serial queue to avoid concurrent smd calls.
-            smdQueue.async { [weak self] in
-                _ = self?.setLaunchAtLogin(true, showErrors: false)
+        // Never perform a Keychain query on the launch thread. A rebuilt binary
+        // can require a one-time ACL approval, and even constructing an
+        // interaction-disabled LAContext performs synchronous XPC work. Probe
+        // in the background, then decide whether to show the password editor.
+        if ble.unlockRSSI != ble.UNLOCK_DISABLED,
+           !prefs.bool(forKey: "wakeWithoutUnlocking") {
+            refreshStoredPasswordPresence { [weak self] hasPassword in
+                guard let self = self, !hasPassword, !self.isScreenLocked() else { return }
+                self.askPassword()
             }
+        } else {
+            refreshStoredPasswordPresence()
         }
+        refreshBackupEncryptionPassphrasePresence()
+        refreshWebDAVPasswordPresence()
         // Check permissions silently on launch; missing permissions are surfaced in the UI
         // instead of popping up a blocking system dialog on every launch/rebuild.
         startPermissionRecovery(promptAccessibility: false)
@@ -1844,6 +2009,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         autoLockPauseTimer?.invalidate()
         autoLockPauseTimer = nil
         cancelAutomaticLockChecks()
+        cancelPendingScreenLock()
+        historyIOQueue.sync {}
         permissionRecoveryTimer?.invalidate()
         permissionRecoveryTimer = nil
     }

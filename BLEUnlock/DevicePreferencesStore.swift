@@ -53,8 +53,8 @@ extension AppDelegate {
     // MARK: - Device Customization (Custom Alias & RSSI Offset)
 
     func deviceCustomizationKey(for uuid: UUID) -> String {
-        if let mac = ble.devices[uuid]?.macAddr, !mac.isEmpty {
-            return canonicalMAC(mac)
+        if let mac = resolvedCanonicalMAC(for: uuid), !mac.isEmpty {
+            return mac
         }
         return uuid.uuidString
     }
@@ -81,8 +81,8 @@ extension AppDelegate {
 
     func deviceAlias(for uuid: UUID) -> String? {
         let aliases = loadDeviceAliases()
-        if let mac = ble.devices[uuid]?.macAddr, !mac.isEmpty,
-           let val = aliases[canonicalMAC(mac)], !val.isEmpty {
+        if let mac = resolvedCanonicalMAC(for: uuid), !mac.isEmpty,
+           let val = aliases[mac], !val.isEmpty {
             return val
         }
         if let val = aliases[uuid.uuidString], !val.isEmpty {
@@ -112,8 +112,8 @@ extension AppDelegate {
 
     func deviceRSSIOffset(for uuid: UUID) -> Int {
         let offsets = loadDeviceRSSIOffsets()
-        if let mac = ble.devices[uuid]?.macAddr, !mac.isEmpty,
-           let val = offsets[canonicalMAC(mac)] {
+        if let mac = resolvedCanonicalMAC(for: uuid), !mac.isEmpty,
+           let val = offsets[mac] {
             return val
         }
         return offsets[uuid.uuidString] ?? 0
@@ -123,6 +123,7 @@ extension AppDelegate {
         var offsets = loadDeviceRSSIOffsets()
         let key = deviceCustomizationKey(for: uuid)
         let clamped = max(-20, min(20, offset))
+        if ble.isMonitoring(uuid: uuid), clamped != deviceRSSIOffset(for: uuid) { startReplaySegment() }
         if clamped == 0 {
             offsets.removeValue(forKey: key)
             offsets.removeValue(forKey: uuid.uuidString)
@@ -244,6 +245,82 @@ extension AppDelegate {
         return loadCachedDeviceNames()[mac]
     }
 
+    private func loadCachedDeviceModels() -> [String: String] {
+        if let cached = deviceCachedModelsCache { return cached }
+        let loaded = prefs.dictionary(forKey: deviceCachedModelsKey) as? [String: String] ?? [:]
+        deviceCachedModelsCache = loaded
+        return loaded
+    }
+
+    func rememberDeviceModel(for device: Device) {
+        guard let model = device.normalizedName(device.model) else { return }
+        var cached = loadCachedDeviceModels()
+        var changed = false
+        if let mac = device.macAddr, !mac.isEmpty {
+            let key = canonicalMAC(mac)
+            if cached[key] != model {
+                cached[key] = model
+                changed = true
+            }
+        } else if let mac = resolvedCanonicalMAC(for: device.uuid) {
+            if cached[mac] != model {
+                cached[mac] = model
+                changed = true
+            }
+        }
+        let uuidKey = device.uuid.uuidString
+        if cached[uuidKey] != model {
+            cached[uuidKey] = model
+            changed = true
+        }
+        if changed {
+            deviceCachedModelsCache = cached
+            prefs.set(cached, forKey: deviceCachedModelsKey)
+        }
+    }
+
+    func restoreCachedDeviceModelIfNeeded(for device: Device) {
+        guard device.normalizedName(device.model) == nil else { return }
+        let cached = loadCachedDeviceModels()
+        let restored: String?
+        if let mac = device.macAddr, !mac.isEmpty, let byMAC = cached[canonicalMAC(mac)] {
+            restored = byMAC
+        } else if let mac = resolvedCanonicalMAC(for: device.uuid), let byMAC = cached[mac] {
+            restored = byMAC
+        } else if let byUUID = cached[device.uuid.uuidString] {
+            restored = byUUID
+        } else {
+            restored = nil
+        }
+        guard let model = restored, !model.isEmpty else { return }
+        device.model = model
+        if device.manufacture == nil && appleDeviceNames[model] != nil {
+            device.manufacture = "Apple Inc."
+        }
+    }
+
+    func hasExternalMACConflict(canonicalMACAddr: String, for device: Device) -> Bool {
+        let saved = loadPersistedMACs()
+        for (mac, uuidStr) in saved where canonicalMAC(mac) == canonicalMACAddr {
+            guard let ownerUUID = UUID(uuidString: uuidStr), ownerUUID != device.uuid else { continue }
+            if ble.isMonitoring(uuid: ownerUUID) || ble.devices[ownerUUID]?.isVisible == true {
+                return true
+            }
+        }
+        if let rec = recentDeviceRecords.first(where: { $0.macAddr.map(canonicalMAC) == canonicalMACAddr }),
+           rec.uuid != device.uuid {
+            if ble.devices[rec.uuid]?.isVisible == true || ble.isMonitoring(uuid: device.uuid) {
+                return true
+            }
+            if let devModel = device.normalizedName(device.model),
+               let recModel = rec.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !recModel.isEmpty, devModel != recModel {
+                return true
+            }
+        }
+        return false
+    }
+
     func effectiveDisplayTitle(for uuid: UUID) -> String {
         if let alias = deviceAlias(for: uuid) {
             return alias
@@ -289,6 +366,7 @@ extension AppDelegate {
     }
 
     func setDeviceRole(_ role: DeviceRole, for uuid: UUID) {
+        if role != deviceRole(for: uuid) { startReplaySegment() }
         var roles = loadDeviceRoles()
         let key = deviceCustomizationKey(for: uuid)
         if role == .both {
@@ -359,6 +437,12 @@ extension AppDelegate {
     }
 
     func recordActivity(_ kind: ActivityEventKind, device: UUID? = nil, rssi: Int? = nil, detail: String? = nil) {
+        switch kind {
+        case .scriptExecuted: recordBriefEvent(.scriptRan)
+        case .scriptFailed: recordBriefEvent(.scriptFailed)
+        case .lockUnconfirmed: recordBriefEvent(.unconfirmed)
+        default: break
+        }
         let isLockEvent = (kind == .lockedAway || kind == .lockedSignalLost)
         let deviceName = formattedEventDeviceDisplayName(isLockEvent: isLockEvent, device: device)
         let event = ActivityEvent(date: Date(), kind: kind, deviceName: deviceName, rssi: rssi, detail: detail)

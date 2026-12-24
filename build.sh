@@ -177,6 +177,9 @@ run_tests() {
         BLEUnlock/BLEDevice.swift \
         BLEUnlock/BLE.swift \
         BLEUnlock/FeatureModels.swift \
+        BLEUnlock/ProximityTuning.swift \
+        BLEUnlock/ReturnBrief.swift \
+        BLEUnlock/ReturnBriefService.swift \
         BLEUnlock/SystemHardwareDetectors.swift \
         BLEUnlock/WebDAVClient.swift \
         BLEUnlock/EventNotificationClient.swift \
@@ -184,6 +187,8 @@ run_tests() {
         BLEUnlock/HotKeyManager.swift \
         BLEUnlock/AppUpdateInstaller.swift \
         Tests/features_test.swift \
+        Tests/tuning_test.swift \
+        Tests/return_brief_test.swift \
         -framework Cocoa \
         -framework Carbon \
         -framework CoreAudio \

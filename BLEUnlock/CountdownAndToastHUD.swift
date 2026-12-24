@@ -114,19 +114,19 @@ extension ModernUIController {
         let hudView = PreLockCountdownView(state: countdownState) { [weak self] in
             self?.cancelPreLockCountdown()
         }
-        let hostingController = NSHostingController(rootView: hudView)
-        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
-        effectView.addSubview(hostingController.view)
+        let hostingView = NSHostingView(rootView: hudView)
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.addSubview(hostingView)
         NSLayoutConstraint.activate([
-            hostingController.view.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            hostingController.view.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            hostingController.view.topAnchor.constraint(equalTo: effectView.topAnchor),
-            hostingController.view.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: effectView.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
         ])
         panel.contentView = effectView
 
-        hostingController.view.layoutSubtreeIfNeeded()
-        let fit = hostingController.view.fittingSize
+        hostingView.layoutSubtreeIfNeeded()
+        let fit = hostingView.fittingSize
         let width: CGFloat = 326
         let height = max(54, ceil(fit.height))
         let mouseLocation = NSEvent.mouseLocation
@@ -255,19 +255,19 @@ extension ModernUIController {
         effectView.maskImage = Self.roundedMaskImage(cornerRadius: cornerRadius)
 
         let toastView = StatusToastView(symbol: symbol, isGreen: isGreen, title: title, subtitle: subtitle)
-        let hostingController = NSHostingController(rootView: toastView)
-        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
-        effectView.addSubview(hostingController.view)
+        let hostingView = NSHostingView(rootView: toastView)
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.addSubview(hostingView)
         NSLayoutConstraint.activate([
-            hostingController.view.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            hostingController.view.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            hostingController.view.topAnchor.constraint(equalTo: effectView.topAnchor),
-            hostingController.view.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: effectView.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
         ])
         panel.contentView = effectView
 
-        hostingController.view.layoutSubtreeIfNeeded()
-        let fit = hostingController.view.fittingSize
+        hostingView.layoutSubtreeIfNeeded()
+        let fit = hostingView.fittingSize
         let width: CGFloat = 280
         let height = max(54, ceil(fit.height))
         let mouseLocation = NSEvent.mouseLocation

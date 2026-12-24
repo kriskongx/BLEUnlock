@@ -51,17 +51,28 @@ extension AppDelegate {
         case .togglePopover:
             modernUI?.togglePopover(relativeTo: statusItem.button, triggeredByHotKey: true)
         case .runScript(let name):
-            let matched = customScripts().first {
-                $0.displayName.caseInsensitiveCompare(name) == .orderedSame
-                    || $0.path.caseInsensitiveCompare(name) == .orderedSame
+            guard isCustomScriptEnabled() else {
+                AppLogger.shared.log(.system, "URL 指令忽略：自定义脚本总开关已关闭（\(name)）")
+                return
             }
+            let scripts = customScripts()
+            let matched = scripts.first(where: { $0.id.uuidString.caseInsensitiveCompare(name) == .orderedSame })
+                ?? scripts.first(where: { $0.displayLabel.caseInsensitiveCompare(name) == .orderedSame })
+                ?? scripts.first(where: {
+                    $0.displayName.caseInsensitiveCompare(name) == .orderedSame
+                        || $0.path.caseInsensitiveCompare(name) == .orderedSame
+                })
             if let item = matched {
-                _ = testCustomScript(at: item.path, id: item.id)
+                guard item.enabled else {
+                    AppLogger.shared.log(.system, "URL 指令忽略：脚本已禁用（\(item.displayLabel)）")
+                    return
+                }
+                let ok = testCustomScript(at: item.path, id: item.id)
                 modernUI?.showStatusToast(
-                    symbol: "terminal.fill",
-                    isGreen: true,
-                    title: t("ui_url_script_triggered"),
-                    subtitle: item.displayName
+                    symbol: ok ? "terminal.fill" : "exclamationmark.triangle.fill",
+                    isGreen: ok,
+                    title: ok ? t("ui_url_script_triggered") : t("ui_test_script_fail"),
+                    subtitle: item.displayLabel
                 )
             } else {
                 AppLogger.shared.log(.system, "URL 指令未找到匹配脚本：\(name)")
@@ -109,8 +120,11 @@ extension AppDelegate {
             modernUI?.openCalibrationWizardDialog()
         case .exportStatus:
             exportExternalStatusIfNeeded(force: true)
-            if let url = externalStatusFileURL(),
-               let text = try? String(contentsOf: url, encoding: .utf8) {
+            let snapshot = buildExternalStatusSnapshot()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(snapshot),
+               let text = String(data: data, encoding: .utf8) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }

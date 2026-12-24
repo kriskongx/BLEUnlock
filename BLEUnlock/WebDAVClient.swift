@@ -178,12 +178,29 @@ final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskD
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        guard let orig = task.originalRequest,
+              let origURL = orig.url,
+              let newURL = request.url else {
+            completionHandler(request)
+            return
+        }
+        let origScheme = origURL.scheme?.lowercased()
+        let newScheme = newURL.scheme?.lowercased()
+        // Never allow HTTPS -> HTTP protocol downgrade redirects.
+        if origScheme == "https" && newScheme != "https" {
+            completionHandler(nil)
+            return
+        }
+        let sameHost = origURL.host?.lowercased() == newURL.host?.lowercased()
+        let samePort = origURL.port == newURL.port
+        // Do not follow cross-host redirects on the insecure-SSL session, so
+        // self-signed trust bypass stays strictly scoped to the configured host.
+        if allowInsecureSSL && !sameHost {
+            completionHandler(nil)
+            return
+        }
         var redirected = request
-        if let orig = task.originalRequest,
-           let origURL = orig.url,
-           let newURL = request.url,
-           origURL.host?.lowercased() == newURL.host?.lowercased(),
-           origURL.scheme?.lowercased() == newURL.scheme?.lowercased() {
+        if sameHost && samePort && origScheme == newScheme {
             if let auth = orig.value(forHTTPHeaderField: "Authorization"),
                redirected.value(forHTTPHeaderField: "Authorization") == nil {
                 redirected.setValue(auth, forHTTPHeaderField: "Authorization")
@@ -529,17 +546,6 @@ enum WebDAVClient {
                     let mkcol = makeRequest(url: dirURL, method: "MKCOL", username: config.username, password: password)
                     activeSession.dataTask(with: mkcol) { _, _, _ in
                         performPut(allowRecoveryRetry: false)
-                    }.resume()
-                } else if code == 500 && allowRecoveryRetry {
-                    // AList/OpenList mounted on cloud drives (e.g. Aliyun Drive) can return HTTP 500 on PUT
-                    // when a file or folder was manually deleted and the server's directory cache is stale.
-                    // Attempt DELETE (evicts stale file entry) + MKCOL (ensures folder exists) then retry PUT once.
-                    let del = makeRequest(url: fileURL, method: "DELETE", username: config.username, password: password)
-                    activeSession.dataTask(with: del) { _, _, _ in
-                        let mkcol = makeRequest(url: dirURL, method: "MKCOL", username: config.username, password: password)
-                        activeSession.dataTask(with: mkcol) { _, _, _ in
-                            performPut(allowRecoveryRetry: false)
-                        }.resume()
                     }.resume()
                 } else if code == 404 {
                     DispatchQueue.main.async { completion(.failure(.notFound)) }

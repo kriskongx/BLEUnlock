@@ -37,6 +37,10 @@ final class DiagnosticLogStore: ObservableObject {
         refreshAll()
     }
 
+    deinit {
+        stopLiveUpdates()
+    }
+
     func startLiveUpdates() {
         refreshAll()
         if logObserver == nil {

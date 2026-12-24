@@ -66,6 +66,10 @@ final class RSSIChartDetailStore: ObservableObject {
         RunLoop.main.add(t, forMode: .common)
     }
 
+    deinit {
+        stopLiveUpdates()
+    }
+
     func stopLiveUpdates() {
         timer?.invalidate()
         timer = nil
@@ -264,7 +268,10 @@ private struct HorizontalScrollHelper: NSViewRepresentable {
         }
 
         private func attachIfNeeded() {
-            guard let sv = enclosingScrollView else { return }
+            guard let win = window, win.isVisible, let sv = enclosingScrollView else {
+                teardown()
+                return
+            }
             if observedScrollView === sv {
                 controller?.updateCapabilities()
                 return
@@ -288,6 +295,9 @@ private struct HorizontalScrollHelper: NSViewRepresentable {
             if let doc = sv.documentView {
                 observers.append(nc.addObserver(forName: NSView.frameDidChangeNotification, object: doc, queue: .main, using: update))
             }
+            observers.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+                self?.teardown()
+            })
 
             wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak sv] event in
                 guard let self = self, let sv = sv,
@@ -327,6 +337,7 @@ struct RSSIChartDetailView: View {
     @StateObject private var pillScrollController = HorizontalScrollController()
     @State private var hoverLocation: CGPoint? = nil
     @State private var overlayAllDevices: Bool = false
+    @State private var tuningPreview: TuningPreview?
 
     private let minRSSI: Double = -95
     private let maxRSSI: Double = -30
@@ -606,6 +617,13 @@ struct RSSIChartDetailView: View {
                     Spacer(minLength: 8)
                 }
 
+                Button {
+                    tuningPreview = chartStore.makeTuningPreview()
+                } label: {
+                    Label(t("ui_tune_open"), systemImage: "slider.horizontal.3")
+                }
+                .controlSize(.small)
+                .disabled(selectedDeviceInfo == nil)
                 timeRangeSelector
                     .fixedSize()
             }
@@ -894,6 +912,16 @@ struct RSSIChartDetailView: View {
         }
         .padding(16)
         .frame(minWidth: 560, minHeight: 320)
+        .sheet(item: $tuningPreview) { preview in
+            SignalTuningSheet(preview: preview, commit: { proposed, expected, undo in
+                guard let app = chartStore.appDelegate else { return false }
+                return app.applyTuning(proposed, replacing: expected, context: preview.replay.context, undo: undo)
+            }, toggleLearning: { enabled in
+                chartStore.appDelegate?.signalLearning.setEnabled(enabled)
+            }, resetLearning: {
+                chartStore.appDelegate?.signalLearning.reset(preview.scope)
+            })
+        }
     }
 }
 
@@ -922,6 +950,10 @@ struct DistanceCalibrationWizardView: View {
     @State private var appliedSuccess: Bool = false
     @State private var appliedOffsetSuccess: Bool = false
     @State private var sampleTimer: Timer? = nil
+    @State private var calibrationScope: LearningScope?
+    @State private var calibrationStart: TimeInterval = 0
+    @State private var learningGeneration: UUID?
+    @State private var extendedSampling = false
 
     private var activeDevice: UIDeviceRow? {
         if let id = selectedDeviceID, let dev = store.monitoredDevices.first(where: { $0.id == id }) {
@@ -987,7 +1019,10 @@ struct DistanceCalibrationWizardView: View {
                 } else {
                     Picker("", selection: Binding(
                         get: { activeDevice?.id ?? UUID() },
-                        set: { selectedDeviceID = $0 }
+                        set: { id in
+                            if id != selectedDeviceID { resetWizard() }
+                            selectedDeviceID = id
+                        }
                     )) {
                         ForEach(store.monitoredDevices) { dev in
                             let suffix = dev.rssi.map { " (\($0) dBm)" } ?? ""
@@ -1098,7 +1133,8 @@ struct DistanceCalibrationWizardView: View {
 
             if phase == .nearSampling {
                 VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: max(0, min(1, (5.0 - countdownRemaining) / 5.0)))
+                    ProgressView(value: samplingProgress)
+                    if extendedSampling { Text(t("ui_calib_extend")).font(.caption).foregroundColor(.secondary) }
                     HStack {
                         Text(String(format: t("ui_calib_sampling_progress"), Int(ceil(countdownRemaining)), nearSamples.count))
                             .font(.system(size: 11.5).monospacedDigit())
@@ -1153,7 +1189,8 @@ struct DistanceCalibrationWizardView: View {
                 .padding(.top, 4)
             } else if phase == .farSampling {
                 VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: max(0, min(1, (5.0 - countdownRemaining) / 5.0)))
+                    ProgressView(value: samplingProgress)
+                    if extendedSampling { Text(t("ui_calib_extend")).font(.caption).foregroundColor(.secondary) }
                     HStack {
                         Text(String(format: t("ui_calib_sampling_progress"), Int(ceil(countdownRemaining)), farSamples.count))
                             .font(.system(size: 11.5).monospacedDigit())
@@ -1298,28 +1335,19 @@ struct DistanceCalibrationWizardView: View {
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
     }
 
+    private var samplingProgress: Double {
+        let duration = extendedSampling ? 20.0 : 5.0
+        return max(0, min(1, (duration - countdownRemaining) / duration))
+    }
+
     private func startNearSampling() {
-        stopTimer()
-        nearSamples = []
-        appliedSuccess = false
-        appliedOffsetSuccess = false
-        phase = .nearSampling
-        countdownRemaining = 5.0
-        if let r = activeDevice?.rssi { nearSamples.append(r) }
-        sampleTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            if let r = activeDevice?.rssi {
-                nearSamples.append(r)
-            }
-            countdownRemaining = max(0, countdownRemaining - 0.5)
-            if countdownRemaining <= 0.01 {
-                stopTimer()
-                if nearSamples.isEmpty, let r = activeDevice?.rssi {
-                    nearSamples.append(r)
-                }
-                NSSound.beep()
-                phase = nearSamples.isEmpty ? .nearIdle : .farIdle
-            }
-        }
+        guard let app = store.appDelegate, let id = activeDevice?.id else { return }
+        resetWizard()
+        selectedDeviceID = id
+        calibrationScope = app.learningScope(for: id)
+        calibrationStart = app.replayStart
+        learningGeneration = app.signalLearning.generation
+        beginSampling(near: true)
     }
 
     private func startFarPrepAndSampling() {
@@ -1328,38 +1356,63 @@ struct DistanceCalibrationWizardView: View {
         appliedSuccess = false
         phase = .farPrep
         countdownRemaining = 3.0
-        sampleTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+        let t = Timer(timeInterval: 0.5, repeats: true) { _ in
             countdownRemaining = max(0, countdownRemaining - 0.5)
             if countdownRemaining <= 0.01 {
                 stopTimer()
                 NSSound.beep()
-                beginFarSampling()
+                beginSampling(near: false)
             }
         }
+        sampleTimer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
-    private func beginFarSampling() {
-        phase = .farSampling
-        countdownRemaining = 5.0
-        if let r = activeDevice?.rssi { farSamples.append(r) }
-        sampleTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            if let r = activeDevice?.rssi {
-                farSamples.append(r)
+    private func beginSampling(near: Bool) {
+        stopTimer()
+        guard let scope = calibrationScope else { return }
+        phase = near ? .nearSampling : .farSampling
+        extendedSampling = false
+        countdownRemaining = 5
+        let start = ProcessInfo.processInfo.systemUptime
+        let t = Timer(timeInterval: 0.5, repeats: true) { _ in
+            guard let app = store.appDelegate, app.ble.isMonitoring(uuid: scope.device),
+                  app.replayStart == calibrationStart, app.learningScope(for: scope.device) == scope else {
+                resetWizard()
+                return
             }
-            countdownRemaining = max(0, countdownRemaining - 0.5)
-            if countdownRemaining <= 0.01 {
-                stopTimer()
-                if farSamples.isEmpty, let r = activeDevice?.rssi {
-                    farSamples.append(r)
-                }
-                NSSound.beep()
-                recommendation = DistanceCalibrationCalculator.compute(
-                    nearSamples: nearSamples,
-                    farSamples: farSamples
-                )
+            let now = ProcessInfo.processInfo.systemUptime
+            // Re-read the actual observations since this step began. A timer tick
+            // never turns the previous BLE advertisement into another sample.
+            let points = app.rssiHistory.samples(for: scope.device, now: now, windowSeconds: 21)
+            let readings = CalibrationWindow.readings(from: points, start: start, now: now)
+            if near { nearSamples = readings } else { farSamples = readings }
+            let elapsed = now - start
+            if elapsed >= 5 && readings.count < CalibrationWindow.minimumSamples { extendedSampling = true }
+            countdownRemaining = max(0, (extendedSampling ? 20 : 5) - elapsed)
+            guard elapsed >= 5 && (readings.count >= CalibrationWindow.minimumSamples || elapsed >= 20) else { return }
+            stopTimer()
+            NSSound.beep()
+            guard readings.count >= CalibrationWindow.minimumSamples else {
+                recommendation = nil
                 phase = .result
+                return
             }
+            if near {
+                phase = .farIdle
+                return
+            }
+            recommendation = DistanceCalibrationCalculator.compute(nearSamples: nearSamples, farSamples: farSamples)
+            if let desk = DistanceCalibrationCalculator.median(of: nearSamples),
+               let away = DistanceCalibrationCalculator.median(of: farSamples),
+               desk - away >= 8, learningGeneration == app.signalLearning.generation {
+                app.signalLearning.record(.active, readings: nearSamples, for: scope)
+                app.signalLearning.record(.away, readings: farSamples, for: scope)
+            }
+            phase = .result
         }
+        sampleTimer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     private func resetWizard() {
@@ -1368,6 +1421,9 @@ struct DistanceCalibrationWizardView: View {
         farSamples = []
         recommendation = nil
         appliedSuccess = false
+        appliedOffsetSuccess = false
+        calibrationScope = nil
+        extendedSampling = false
         phase = .nearIdle
     }
 

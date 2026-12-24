@@ -93,10 +93,7 @@ extension AppDelegate {
     func remainingPauseMinutes() -> Int? {
         guard autoLockPaused, let until = autoLockPauseUntil else { return nil }
         let remaining = until.timeIntervalSinceNow
-        if remaining <= 0 {
-            resumeAutoLock()
-            return nil
-        }
+        guard remaining > 0 else { return nil }
         return max(1, Int(ceil(remaining / 60)))
     }
 
@@ -351,7 +348,9 @@ extension AppDelegate {
     }
 
     func currentFalseLockSuggestion() -> FalseLockSuggestion? {
-        falseLockAdvisor.suggestion(
+        guard let scope = falseLockAdvisor.scope, ble.isMonitoring(uuid: scope.device),
+              scope == learningScope(for: scope.device) else { return nil }
+        return falseLockAdvisor.suggestion(
             now: ProcessInfo.processInfo.systemUptime,
             currentLockRSSI: ble.lockRSSI,
             lockDisabledValue: ble.LOCK_DISABLED
@@ -360,7 +359,9 @@ extension AppDelegate {
 
     func applyFalseLockRelaxation() {
         guard let suggestion = currentFalseLockSuggestion() else { return }
-        setLockRSSIValue(suggestion.recommendedLockRSSI)
+        var proposed = currentTuning
+        proposed.lock = suggestion.recommendedLockRSSI
+        guard applyTuning(proposed, replacing: currentTuning, context: replayContext) else { return }
         AppLogger.shared.log(.lock, "已按误锁建议自动放宽锁屏阈值至 \(suggestion.recommendedLockRSSI) dBm")
         modernUI?.showStatusToast(
             symbol: "slider.horizontal.3",
@@ -590,6 +591,7 @@ extension AppDelegate {
     }
 
     func buildLockDiagnosticSnapshot() -> LockDiagnosticSnapshot {
+        syncAutoLockPauseExpiration()
         let now = ProcessInfo.processInfo.systemUptime
         let idle = SystemContextDetector.secondsSinceLastUserInput()
         let protectWhileActive = prefs.bool(forKey: "preventLockWhileActive")
@@ -605,9 +607,9 @@ extension AppDelegate {
         for uuid in sortedUUIDs {
             let state = ble.monitoredStates[uuid]
             let rssi = displayedRSSI(for: uuid)
-            let weakSec = state?.evidence.weakDuration(now: now)
+            let weakSec = state?.evidence.weakDuration(now: now, maxSampleGap: ble.effectiveSampleGap)
             let age = state?.evidence.sampleAge(now: now)
-            let weakEnough = state?.evidence.isWeak(now: now, delay: ble.proximityTimeout) ?? false
+            let weakEnough = state?.evidence.isWeak(now: now, delay: ble.proximityTimeout, maxSampleGap: ble.effectiveSampleGap) ?? false
             let role = deviceRole(for: uuid)
             let baseName = effectiveDisplayTitle(for: uuid)
             let displayName: String
@@ -627,7 +629,7 @@ extension AppDelegate {
                     statusText = String(format: t("ui_diag_dev_safe_range"), ble.lockRSSI)
                 } else if let w = weakSec {
                     statusText = String(format: t("ui_diag_dev_weak_accum"), Int(w), Int(ble.proximityTimeout))
-                } else if let a = age, a > ProximityEvidence.maximumSampleGap {
+                } else if let a = age, a > ble.effectiveSampleGap {
                     statusText = String(format: t("ui_diag_dev_gap"), Int(a))
                 } else {
                     statusText = t("ui_diag_dev_observing")

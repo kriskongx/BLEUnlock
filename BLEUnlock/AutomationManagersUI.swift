@@ -55,8 +55,16 @@ struct CustomScriptsManagerView: View {
     }
 
     private func latestRecord(for item: CustomScriptItem) -> ScriptExecutionRecord? {
-        store.scriptExecutionHistory.first { rec in
-            rec.scriptId == item.id || rec.scriptPath == (item.path as NSString).expandingTildeInPath
+        if let exact = store.scriptExecutionHistory.first(where: { $0.scriptId == item.id }) {
+            return exact
+        }
+        let expandedPath = (item.path as NSString).expandingTildeInPath
+        let samePathCount = store.customScripts.filter {
+            ($0.path as NSString).expandingTildeInPath == expandedPath
+        }.count
+        guard samePathCount <= 1 else { return nil }
+        return store.scriptExecutionHistory.first { rec in
+            rec.scriptId == nil && rec.scriptPath == expandedPath
         }
     }
 
@@ -129,14 +137,25 @@ struct CustomScriptsManagerView: View {
                     }
                     Spacer()
                     if selectedTab == .scripts {
-                        Toggle(t("ui_script_notify_on_fail"), isOn: Binding(
-                            get: { store.notifyOnScriptFailure },
-                            set: { store.setNotifyOnScriptFailure($0) }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+                        HStack(spacing: 12) {
+                            Toggle(t("ui_script_notify_on_success"), isOn: Binding(
+                                get: { store.notifyOnScriptSuccess },
+                                set: { store.setNotifyOnScriptSuccess($0) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+
+                            Toggle(t("ui_script_notify_on_fail"), isOn: Binding(
+                                get: { store.notifyOnScriptFailure },
+                                set: { store.setNotifyOnScriptFailure($0) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                        }
                     }
                     if selectedTab == .history && !store.scriptExecutionHistory.isEmpty {
                         Button(t("ui_clear_history")) {
@@ -337,6 +356,18 @@ struct CustomScriptsManagerView: View {
                 .buttonStyle(.plain)
                 .help(t("ui_reveal_in_finder"))
 
+                Button(action: {
+                    store.duplicateCustomScriptItem(id: item.id)
+                }) {
+                    Image(systemName: "plus.square.on.square")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(t("ui_script_duplicate"))
+
                 if let runningRec = latest, runningRec.isRunning {
                     Button(t("ui_script_stop_btn")) {
                         store.stopRunningScript(recordId: runningRec.id)
@@ -496,11 +527,18 @@ struct CustomScriptsManagerView: View {
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                         DebouncedTextField(
-                            placeholder: "KEY=VALUE",
-                            value: item.customEnv.replacingOccurrences(of: "\n", with: " "),
+                            placeholder: "KEY=VALUE; KEY2=VALUE2",
+                            value: item.customEnv
+                                .components(separatedBy: .newlines)
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                                .filter { !$0.isEmpty }
+                                .joined(separator: "; "),
                             onCommit: { raw in
                                 let normalized = raw
-                                    .replacingOccurrences(of: ";", with: "\n")
+                                    .components(separatedBy: CharacterSet(charactersIn: ";\n\r"))
+                                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: "\n")
                                 store.setCustomScriptItemCustomEnv(id: item.id, customEnv: normalized)
                             }
                         )
@@ -632,6 +670,13 @@ struct CustomScriptsManagerView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
+                                    if !rec.arguments.isEmpty {
+                                        Text(rec.arguments.joined(separator: " "))
+                                            .font(.system(size: 10).monospaced())
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
                                     Text(localizedEventName(rec.eventLabel))
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundColor(.secondary)
@@ -1678,7 +1723,7 @@ struct EventNotificationsManagerView: View {
                                 placeholder: "BLEUnlock · {event_name}",
                                 value: tpl.titleTemplate,
                                 onCommit: {
-                                    var copy = tpl
+                                    var copy = store.notificationTemplate
                                     copy.titleTemplate = $0
                                     store.setNotificationTemplate(copy)
                                 }
@@ -1694,7 +1739,7 @@ struct EventNotificationsManagerView: View {
                                 placeholder: "{device} ({rssi}) · {host} · {time}",
                                 value: tpl.bodyTemplate,
                                 onCommit: {
-                                    var copy = tpl
+                                    var copy = store.notificationTemplate
                                     copy.bodyTemplate = $0
                                     store.setNotificationTemplate(copy)
                                 }
@@ -1708,7 +1753,7 @@ struct EventNotificationsManagerView: View {
                                 .foregroundColor(.secondary)
                             ForEach(templateTokens, id: \.self) { tok in
                                 Button(action: {
-                                    var copy = tpl
+                                    var copy = store.notificationTemplate
                                     let sep = copy.bodyTemplate.isEmpty || copy.bodyTemplate.hasSuffix(" ") ? "" : " "
                                     copy.bodyTemplate += sep + tok
                                     store.setNotificationTemplate(copy)

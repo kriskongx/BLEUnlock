@@ -131,9 +131,13 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
     func redactedForBackup() -> EventNotificationChannel {
         var copy = self
         copy.tokenOrKey = ""
-        if provider == .feishu || provider == .dingtalk || provider == .wecom || provider == .bark {
-            if let comps = URLComponents(string: copy.endpointURL), let host = comps.host, let scheme = comps.scheme {
-                copy.endpointURL = "\(scheme)://\(host)/<redacted>"
+        let trimmed = copy.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if let comps = URLComponents(string: trimmed), let host = comps.host, let scheme = comps.scheme {
+                let portPart = comps.port.map { ":\($0)" } ?? ""
+                copy.endpointURL = "\(scheme)://\(host)\(portPart)/<redacted>"
+            } else {
+                copy.endpointURL = "<redacted>"
             }
         }
         return copy
@@ -330,11 +334,16 @@ enum EventNotificationClient {
                 let ts = Int64(Date().timeIntervalSince1970 * 1000)
                 let stringToSign = "\(ts)\n\(token)"
                 let sign = hmacSHA256Base64(key: Data(token.utf8), message: Data(stringToSign.utf8))
-                var items = comps.queryItems ?? []
-                items.removeAll { $0.name == "timestamp" || $0.name == "sign" }
-                items.append(URLQueryItem(name: "timestamp", value: String(ts)))
-                items.append(URLQueryItem(name: "sign", value: sign))
-                comps.queryItems = items
+                // URLQueryItem does not percent-encode '+', '/', '=' in Base64, which DingTalk
+                // decodes as space and rejects (~49% of signatures). Encode strictly via percentEncodedQuery.
+                let strictQueryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+                let encodedSign = sign.addingPercentEncoding(withAllowedCharacters: strictQueryValue) ?? sign
+                let existingPairs = (comps.percentEncodedQuery ?? "")
+                    .split(separator: "&")
+                    .map(String.init)
+                    .filter { !$0.hasPrefix("timestamp=") && !$0.hasPrefix("sign=") }
+                comps.percentEncodedQuery = (existingPairs + ["timestamp=\(ts)", "sign=\(encodedSign)"])
+                    .joined(separator: "&")
                 if let signedURL = comps.url {
                     url = signedURL
                 }
@@ -416,6 +425,47 @@ enum EventNotificationClient {
         }
     }
 
+    /// Checks provider-specific JSON error envelopes returned with HTTP 200.
+    static func providerAPIError(for provider: NotificationProviderKind, data: Data?) -> String? {
+        guard let data, !data.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        switch provider {
+        case .dingtalk, .wecom:
+            if let errcode = json["errcode"] as? Int, errcode != 0 {
+                let msg = (json["errmsg"] as? String) ?? "errcode \(errcode)"
+                return "\(msg) (errcode=\(errcode))"
+            }
+        case .feishu:
+            if let code = json["code"] as? Int, code != 0 {
+                let msg = (json["msg"] as? String) ?? "code \(code)"
+                return "\(msg) (code=\(code))"
+            }
+            if let statusCode = json["StatusCode"] as? Int, statusCode != 0 {
+                let msg = (json["StatusMessage"] as? String) ?? "StatusCode \(statusCode)"
+                return "\(msg) (code=\(statusCode))"
+            }
+        case .pushdeer:
+            if let code = json["code"] as? Int, code != 0 {
+                let msg = (json["error"] as? String) ?? "code \(code)"
+                return "\(msg) (code=\(code))"
+            }
+        case .bark:
+            if let code = json["code"] as? Int, code != 200 {
+                let msg = (json["message"] as? String) ?? "code \(code)"
+                return "\(msg) (code=\(code))"
+            }
+        case .telegram:
+            if let ok = json["ok"] as? Bool, !ok {
+                return (json["description"] as? String) ?? "Telegram API error"
+            }
+        case .ntfy, .webhook:
+            break
+        }
+        return nil
+    }
+
     static func send(
         channel: EventNotificationChannel,
         payload: EventNotificationPayload,
@@ -444,7 +494,11 @@ enum EventNotificationClient {
             let code = http.statusCode
             let snippet = data.flatMap { String(data: $0.prefix(160), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             if (200...299).contains(code) {
-                DispatchQueue.main.async { completion(.success(code)) }
+                if let apiErr = providerAPIError(for: channel.provider, data: data) {
+                    DispatchQueue.main.async { completion(.failure(.serverStatus(code, apiErr))) }
+                } else {
+                    DispatchQueue.main.async { completion(.success(code)) }
+                }
             } else {
                 DispatchQueue.main.async { completion(.failure(.serverStatus(code, snippet))) }
             }
@@ -470,7 +524,7 @@ enum EventNotificationClient {
         case .telegram:
             guard !token.isEmpty, !extra.isEmpty else { return false }
             let base = endpoint.isEmpty ? "https://api.telegram.org" : endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard let url = URL(string: "\(base)/bot\(token)/sendPhoto") else { return false }
+            guard let url = validHTTPURL("\(base)/bot\(token)/sendPhoto") else { return false }
             let boundary = "BLEUnlockBoundary-\(UUID().uuidString)"
             var body = Data()
             func appendField(_ name: String, _ value: String) {
@@ -518,17 +572,31 @@ enum EventNotificationClient {
             request = req
 
         case .ntfy:
-            let base = (endpoint.isEmpty ? "https://ntfy.sh" : endpoint).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !extra.isEmpty, let url = URL(string: "\(base)/\(extra)") else { return false }
+            // Standard ntfy channels store the full topic URL in `endpointURL`;
+            // only append `extra` when `endpointURL` has no topic path.
+            let ntfyURL: URL?
+            if let parsed = validHTTPURL(endpoint), !parsed.path.isEmpty, parsed.path != "/" {
+                ntfyURL = parsed
+            } else if !extra.isEmpty {
+                let base = (endpoint.isEmpty ? "https://ntfy.sh" : endpoint).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                ntfyURL = validHTTPURL("\(base)/\(extra)")
+            } else {
+                ntfyURL = nil
+            }
+            guard let url = ntfyURL else { return false }
             var req = URLRequest(url: url)
             req.httpMethod = "PUT"
             req.httpBody = jpegData
             req.setValue("intruder.jpg", forHTTPHeaderField: "Filename")
             req.setValue("5", forHTTPHeaderField: "Priority")
-            let asciiCaption = String(caption.replacingOccurrences(of: "\n", with: " ").prefix(180))
-            if asciiCaption.canBeConverted(to: .ascii) {
-                req.setValue(asciiCaption, forHTTPHeaderField: "Message")
-            }
+            let normalizedCaption = caption
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "·", with: "-")
+            let asciiSafe = String(normalizedCaption.unicodeScalars.filter { $0.isASCII && $0.value >= 32 })
+                .trimmingCharacters(in: .whitespaces)
+            let finalHeader = asciiSafe.isEmpty ? "BLEUnlock security alert" : String(asciiSafe.prefix(180))
+            req.setValue(finalHeader, forHTTPHeaderField: "Message")
             if !token.isEmpty {
                 if token.lowercased().hasPrefix("bearer ") || token.lowercased().hasPrefix("basic ") {
                     req.setValue(token, forHTTPHeaderField: "Authorization")
@@ -556,7 +624,11 @@ enum EventNotificationClient {
             let code = http.statusCode
             let snippet = data.flatMap { String(data: $0.prefix(160), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             if (200...299).contains(code) {
-                DispatchQueue.main.async { completion(.success(code)) }
+                if let apiErr = providerAPIError(for: channel.provider, data: data) {
+                    DispatchQueue.main.async { completion(.failure(.serverStatus(code, apiErr))) }
+                } else {
+                    DispatchQueue.main.async { completion(.success(code)) }
+                }
             } else {
                 DispatchQueue.main.async { completion(.failure(.serverStatus(code, snippet))) }
             }

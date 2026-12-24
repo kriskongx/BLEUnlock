@@ -161,7 +161,10 @@ enum BackupCrypto {
               let iv = Data(base64Encoded: envelope.iv),
               let ciphertext = Data(base64Encoded: envelope.ciphertext),
               let expectedMac = Data(base64Encoded: envelope.mac),
-              iv.count == kCCBlockSizeAES128 else {
+              salt.count == 16,
+              iv.count == kCCBlockSizeAES128,
+              expectedMac.count == Int(CC_SHA256_DIGEST_LENGTH),
+              !ciphertext.isEmpty else {
             throw BackupCryptoError.invalidEnvelope
         }
 
@@ -251,6 +254,28 @@ enum BackupDiffBuilder {
         let catShort = loc("ui_tab_shortcuts", "Shortcuts")
         let catDev = loc("ui_diff_cat_devices", "Devices")
 
+        if let incomingSettings = incoming.returnBriefSettings {
+            let cat = loc("ui_brief_title", "Return Brief")
+            let previous = current.returnBriefSettings ?? ReturnBriefSettings()
+            let next = incomingSettings.validated
+            let fields: [(String, KeyPath<ReturnBriefSettings, Bool>)] = [
+                (cat, \.enabled), (loc("ui_brief_alerts_only", "Alerts only"), \.alertsOnly),
+                (loc("ui_brief_security", "Security"), \.showSecurity),
+                (loc("ui_brief_power", "Power"), \.showPower),
+                (loc("ui_brief_backups", "Backups"), \.showBackups),
+                (loc("ui_brief_scripts", "Scripts"), \.showScripts),
+                (loc("ui_brief_media", "Media"), \.showMedia),
+                (loc("ui_brief_today", "Today"), \.showToday)
+            ]
+            for (name, field) in fields {
+                compare(cat, name, previous[keyPath: field] ? onText : offText, next[keyPath: field] ? onText : offText)
+            }
+            compare(cat, loc("ui_brief_threshold", "Minimum time away"),
+                    "\(previous.minimumMinutes) min", "\(next.minimumMinutes) min")
+            compare(cat, loc("ui_brief_dismiss_countdown", "Auto-dismiss"),
+                    "\(previous.dismissSeconds)s", "\(next.dismissSeconds)s")
+        }
+
         compare(catProx, loc("unlock_rssi", "Unlock RSSI"), rssiLabel(current.unlockRSSI), rssiLabel(incoming.unlockRSSI))
         compare(catProx, loc("lock_rssi", "Lock RSSI"), rssiLabel(current.lockRSSI), rssiLabel(incoming.lockRSSI))
         compare(catProx, loc("lock_delay", "Lock Delay"), "\(current.lockDelay)s", "\(incoming.lockDelay)s")
@@ -292,11 +317,24 @@ enum BackupDiffBuilder {
         compare(catAuto, loc("ui_custom_script_section", "Custom Scripts"),
                 "\(current.customScriptEnabled ? onText : offText) (\(curScriptsCount))",
                 "\(incoming.customScriptEnabled ? onText : offText) (\(newScriptsCount))")
+        if (current.notifyOnScriptFailure ?? false) != (incoming.notifyOnScriptFailure ?? false) {
+            compare(catAuto, loc("ui_script_notify_on_fail", "Alert on failure"),
+                    (current.notifyOnScriptFailure ?? false) ? onText : offText,
+                    (incoming.notifyOnScriptFailure ?? false) ? onText : offText)
+        }
+        if (current.notifyOnScriptSuccess ?? false) != (incoming.notifyOnScriptSuccess ?? false) {
+            compare(catAuto, loc("ui_script_notify_on_success", "Notify on success"),
+                    (current.notifyOnScriptSuccess ?? false) ? onText : offText,
+                    (incoming.notifyOnScriptSuccess ?? false) ? onText : offText)
+        }
 
-        let curChCount = (incoming.eventNotificationChannelsData != nil)
-            ? ((current.eventNotificationChannelsData.flatMap { try? JSONDecoder().decode([EventNotificationChannel].self, from: $0) })?.count ?? 0)
-            : 0
-        let newChCount = (incoming.eventNotificationChannelsData.flatMap { try? JSONDecoder().decode([EventNotificationChannel].self, from: $0) })?.count ?? 0
+        let curChCount = (current.eventNotificationChannelsData.flatMap { try? JSONDecoder().decode([EventNotificationChannel].self, from: $0) })?.count ?? 0
+        let newChCount: Int
+        if let incomingChData = incoming.eventNotificationChannelsData {
+            newChCount = (try? JSONDecoder().decode([EventNotificationChannel].self, from: incomingChData))?.count ?? 0
+        } else {
+            newChCount = curChCount
+        }
         if current.eventNotificationsEnabled != incoming.eventNotificationsEnabled || curChCount != newChCount {
             compare(catAuto, loc("ui_event_notif_section", "Push Channels"),
                     "\((current.eventNotificationsEnabled ?? false) ? onText : offText) (\(curChCount))",

@@ -273,6 +273,44 @@ struct ControlCenterPopoverView: View {
             }
             .padding(.bottom, 8)
 
+            if !store.recentDevices.isEmpty {
+                hairline
+
+                // Recent devices section: previously selected devices that were removed.
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(t("ui_recent_devices"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 9)
+                    .padding(.bottom, 2)
+
+                    if store.recentDevices.count <= 4 {
+                        VStack(spacing: 2) {
+                            ForEach(store.recentDevices) { row in
+                                deviceRowView(row)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            VStack(spacing: 2) {
+                                ForEach(store.recentDevices) { row in
+                                    deviceRowView(row)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                        }
+                        .frame(height: 160)
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+
             hairline
 
             // Nearby devices section
@@ -838,7 +876,8 @@ struct ControlCenterPopoverView: View {
         if let blocker = store.activeLockBlockerHint {
             return ("shield.lefthalf.filled", .orange, blocker, true, false)
         }
-        let relevant: Set<ActivityEventKind> = [.unlocked, .woke, .lockedAway, .lockedSignalLost, .lockCanceled, .intruded]
+        let relevant: Set<ActivityEventKind> = [.unlocked, .woke, .lockedAway, .lockedSignalLost, .lockedManual,
+                                                .lockedAntiTamper, .lockUnconfirmed, .lockCanceled, .intruded]
         if let latest = store.activityHistory.first(where: { relevant.contains($0.kind) }),
            Date().timeIntervalSince(latest.date) <= 12 * 3600 {
             let timeStr = Self.popoverTimeFormatter.string(from: latest.date)
@@ -846,6 +885,9 @@ struct ControlCenterPopoverView: View {
                 switch latest.kind {
                 case .unlocked, .woke: return ("lock.open.fill", t("ui_event_unlocked"), .green)
                 case .lockedAway: return ("lock.fill", t("ui_event_locked_away"), .orange)
+                case .lockedManual: return ("lock.fill", t("ui_event_locked_manual"), .secondary)
+                case .lockedAntiTamper: return ("lock.shield.fill", t("ui_lock_anti_tamper"), .orange)
+                case .lockUnconfirmed: return ("exclamationmark.triangle.fill", t("ui_lock_unconfirmed"), .red)
                 case .lockedSignalLost: return ("wifi.slash", t("ui_event_locked_lost"), .orange)
                 case .lockCanceled: return ("arrow.uturn.backward.circle.fill", t("ui_event_lock_canceled"), .accentColor)
                 case .intruded: return ("exclamationmark.shield.fill", t("ui_trigger_intruded"), .red)

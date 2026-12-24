@@ -15,16 +15,24 @@ private func connect() {
     let pairedPath = "/Library/Bluetooth/com.apple.MobileBluetooth.ledevices.paired.db"
     let otherPath = "/Library/Bluetooth/com.apple.MobileBluetooth.ledevices.other.db"
 
-    if fileManager.isReadableFile(atPath: pairedPath) &&
-        sqlite3_open_v2(pairedPath, &db_paired, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
-        print("paired.db open success")
+    if fileManager.isReadableFile(atPath: pairedPath) {
+        if sqlite3_open_v2(pairedPath, &db_paired, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+            print("paired.db open success")
+        } else {
+            if db_paired != nil { sqlite3_close(db_paired) }
+            db_paired = nil
+        }
     } else {
         db_paired = nil
     }
 
-    if fileManager.isReadableFile(atPath: otherPath) &&
-        sqlite3_open_v2(otherPath, &db_other, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
-        print("other.db open success")
+    if fileManager.isReadableFile(atPath: otherPath) {
+        if sqlite3_open_v2(otherPath, &db_other, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+            print("other.db open success")
+        } else {
+            if db_other != nil { sqlite3_close(db_other) }
+            db_other = nil
+        }
     } else {
         db_other = nil
     }
@@ -39,7 +47,8 @@ struct LEDeviceInfo {
 
 private func getStringFromRow(stmt: OpaquePointer?, index: Int32) -> String? {
     if sqlite3_column_type(stmt, index) != SQLITE_TEXT { return nil }
-    let s = String(cString: sqlite3_column_text(stmt, index))
+    guard let rawText = sqlite3_column_text(stmt, index) else { return nil }
+    let s = String(cString: rawText)
     let trimmed = s.trimmingCharacters(in: .whitespaces)
     if trimmed == "" { return nil }
     return trimmed

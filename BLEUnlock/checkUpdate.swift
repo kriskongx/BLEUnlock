@@ -11,7 +11,7 @@ enum RepositoryLinks {
 
 private let lastUpdateCheckKey = "lastUpdateCheck.\(RepositoryLinks.repository)"
 private let INTERVAL = 24.0 * 60 * 60
-private var notified = false
+private var lastNotifiedVersion: String? = nil
 private var lastCheckAt = UserDefaults.standard.double(forKey: lastUpdateCheckKey)
 private let pendingUpdateVersionKey = "pendingUpdateVersion"
 private let pendingUpdateDownloadURLKey = "pendingUpdateDownloadURL"
@@ -46,7 +46,6 @@ struct PendingUpdate {
 func checkUpdate(force: Bool = false, completion: ((UpdateCheckResult) -> Void)? = nil) {
     if !force {
         guard automaticUpdateChecksEnabled() else { return }
-        guard !notified else { return }
         let now = NSDate().timeIntervalSince1970
         guard now - lastCheckAt >= INTERVAL else { return }
     }
@@ -63,8 +62,7 @@ func automaticUpdateChecksEnabled() -> Bool {
 
 func pendingUpdate() -> PendingUpdate? {
     let prefs = UserDefaults.standard
-    guard automaticUpdateChecksEnabled(),
-          let version = prefs.string(forKey: pendingUpdateVersionKey),
+    guard let version = prefs.string(forKey: pendingUpdateVersionKey),
           let releaseURLString = prefs.string(forKey: pendingUpdateReleaseURLKey),
           let releaseURL = URL(string: releaseURLString) else {
         return nil
@@ -81,8 +79,10 @@ func pendingUpdate() -> PendingUpdate? {
         return nil
     }
 
-    let downloadURL = prefs.string(forKey: pendingUpdateDownloadURLKey).flatMap(URL.init(string:))
-    let sha256URL = prefs.string(forKey: pendingUpdateSHA256URLKey).flatMap(URL.init(string:))
+    let rawDownloadURL = prefs.string(forKey: pendingUpdateDownloadURLKey).flatMap(URL.init(string:))
+    let downloadURL = rawDownloadURL.flatMap { AppUpdateInstaller.isAllowedDownloadURL($0) ? $0 : nil }
+    let rawSHA256URL = prefs.string(forKey: pendingUpdateSHA256URLKey).flatMap(URL.init(string:))
+    let sha256URL = rawSHA256URL.flatMap { AppUpdateInstaller.isAllowedDownloadURL($0) ? $0 : nil }
     let releaseNotes = prefs.string(forKey: pendingUpdateReleaseNotesKey)
     return PendingUpdate(
         version: version,
@@ -115,6 +115,8 @@ func savePendingUpdate(_ package: UpdatePackage) {
 }
 
 func clearPendingUpdate() {
+    lastNotifiedVersion = nil
+    lastCheckAt = 0
     let prefs = UserDefaults.standard
     prefs.removeObject(forKey: pendingUpdateVersionKey)
     prefs.removeObject(forKey: pendingUpdateDownloadURLKey)
@@ -126,10 +128,19 @@ func clearPendingUpdate() {
 private func doCheckUpdate(force: Bool, completion: ((UpdateCheckResult) -> Void)? = nil) {
     var request = URLRequest(url: RepositoryLinks.latestReleaseAPI)
     request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-    let task = URLSession.shared.dataTask(with: request) { data, _, error in
+    request.setValue("BLEUnlock", forHTTPHeaderField: "User-Agent")
+    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    let task = URLSession.shared.dataTask(with: request) { data, response, error in
         if let error {
             DispatchQueue.main.async {
                 completion?(.failure(error.localizedDescription))
+            }
+            return
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            DispatchQueue.main.async {
+                completion?(.failure("GitHub API HTTP \(http.statusCode)"))
             }
             return
         }
@@ -164,9 +175,9 @@ private func compareVersions(releaseInfo: ReleaseInfo, shouldNotify: Bool) -> Up
     }
 
     if SemVerComparator.isNewer(remote: releaseInfo.version, than: version) {
-        if shouldNotify {
+        if shouldNotify && lastNotifiedVersion != releaseInfo.version {
             notifyUpdateAvailable()
-            notified = true
+            lastNotifiedVersion = releaseInfo.version
         }
         return .available(UpdateReleaseParser.makePackage(from: releaseInfo))
     }

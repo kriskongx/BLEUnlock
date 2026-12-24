@@ -44,14 +44,28 @@ final class IntruderCameraCapturer: NSObject, AVCaptureVideoDataOutputSampleBuff
     private var timeoutWorkItem: DispatchWorkItem?
     private var finished = false
 
+    deinit {
+        cancel()
+    }
+
+    func cancel() {
+        queue.async { [weak self] in
+            self?.finishIfNeeded(result: .failure(IntruderSnapshotError.captureFailed("Cancelled")))
+        }
+    }
+
     func captureJPEG(completion: @escaping (Result<Data, Error>) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             startCaptureSession(completion: completion)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self = self else {
+                    DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.captureFailed("Cancelled"))) }
+                    return
+                }
                 if granted {
-                    self?.startCaptureSession(completion: completion)
+                    self.startCaptureSession(completion: completion)
                 } else {
                     DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.cameraPermissionDenied)) }
                 }
@@ -65,8 +79,15 @@ final class IntruderCameraCapturer: NSObject, AVCaptureVideoDataOutputSampleBuff
 
     private func startCaptureSession(completion: @escaping (Result<Data, Error>) -> Void) {
         queue.async { [weak self] in
-            guard let self = self else { return }
-            self.finishIfNeeded(result: nil)
+            guard let self = self else {
+                DispatchQueue.main.async { completion(.failure(IntruderSnapshotError.captureFailed("Cancelled"))) }
+                return
+            }
+            if !self.finished && self.completion != nil {
+                self.finishIfNeeded(result: .failure(IntruderSnapshotError.captureFailed("Superseded")))
+            } else {
+                self.finishIfNeeded(result: nil)
+            }
             self.finished = false
             self.frameCount = 0
             self.startedAt = ProcessInfo.processInfo.systemUptime
@@ -197,14 +218,21 @@ final class PowerSourceMonitor {
         }
         if let source = IOPSNotificationCreateRunLoopSource(callback, context)?.takeRetainedValue() {
             runLoopSource = source
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
     }
 
     func stop() {
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
-            runLoopSource = nil
+        guard let source = runLoopSource else { return }
+        runLoopSource = nil
+        let teardown = {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+        }
+        if Thread.isMainThread {
+            teardown()
+        } else {
+            DispatchQueue.main.async(execute: teardown)
         }
     }
 }
@@ -434,7 +462,7 @@ extension AppDelegate {
                 guard let self = self else { return }
                 guard !self.isScreenLocked(), !self.ble.hasNearbyMonitoredDevice() else { return }
                 AppLogger.shared.log(.lock, "防篡改响应：执行二次锁屏")
-                self.lockOrSaveScreen()
+                self.requestScreenLock(.antiTamper)
             }
         }
     }
@@ -514,6 +542,7 @@ extension AppDelegate {
     }
 
     func captureIntruderSnapshot(isTest: Bool, completion: ((Result<URL, Error>) -> Void)?) {
+        activeCameraCapturer?.cancel()
         let capturer = IntruderCameraCapturer()
         activeCameraCapturer = capturer
         capturer.captureJPEG { [weak self] result in
@@ -528,9 +557,12 @@ extension AppDelegate {
                     return
                 }
                 let df = DateFormatter()
-                df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.calendar = Calendar(identifier: .gregorian)
+                df.dateFormat = "yyyy-MM-dd_HH-mm-ss_SSS"
                 let prefix = isTest ? "test" : "intruder"
-                let fileURL = dir.appendingPathComponent("\(prefix)_\(df.string(from: Date())).jpg")
+                let uniqueSuffix = UUID().uuidString.prefix(4).lowercased()
+                let fileURL = dir.appendingPathComponent("\(prefix)_\(df.string(from: Date()))_\(uniqueSuffix).jpg")
                 do {
                     try jpegData.write(to: fileURL, options: .atomic)
                     self.pruneOldIntruderSnapshots(in: dir, maxKeep: 30)
@@ -574,6 +606,10 @@ extension AppDelegate {
 
     private func sendIntruderPhotoToChannels(jpegData: Data, fileName: String) {
         guard isEventNotificationsEnabled() else { return }
+        if notificationQuietHours().isSilenced(event: "intruded", at: Date()) {
+            AppLogger.shared.log(.system, "入侵抓拍照片推送已被免打扰时段静音", dedupWindow: 15)
+            return
+        }
         let channels = eventNotificationChannels().filter { $0.enabled && $0.triggers.contains(.intruded) }
         guard !channels.isEmpty else { return }
         let host = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
@@ -634,6 +670,9 @@ extension AppDelegate {
         let previous = lastKnownACPowerState
         lastKnownACPowerState = isOnAC
         if previous != nil && previous != isOnAC {
+            if returnBriefs.active != nil && isScreenLocked() {
+                recordBriefEvent(isOnAC ? .pluggedIn : .unplugged)
+            }
             evaluateActiveWiFiProfile(showToast: true)
             notifyModernUI()
         }
@@ -677,9 +716,10 @@ extension AppDelegate {
     }
 
     func openExternalStatusFileInFinder() {
-        exportExternalStatusIfNeeded(force: true)
-        guard let url = externalStatusFileURL() else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        exportExternalStatusIfNeeded(force: true) { [weak self] url in
+            guard let target = url ?? self?.externalStatusFileURL() else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        }
     }
 
     func buildExternalStatusSnapshot(includeExpensiveChecks: Bool = true) -> ExternalStatusSnapshot {
@@ -831,8 +871,11 @@ extension AppDelegate {
         )
     }
 
-    func exportExternalStatusIfNeeded(force: Bool = false) {
-        guard isExternalStatusExportEnabled(), let url = externalStatusFileURL() else { return }
+    func exportExternalStatusIfNeeded(force: Bool = false, completion: ((URL?) -> Void)? = nil) {
+        guard isExternalStatusExportEnabled(), let url = externalStatusFileURL() else {
+            completion?(nil)
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if !force && (now - lastExternalStatusExportUptime) < 2.0 {
             return
@@ -886,6 +929,7 @@ extension AppDelegate {
             clamshellClosedWithoutExternalDisplay: snapshot.clamshellClosedWithoutExternalDisplay
         )
         if !force && comparable == lastExportedExternalStatus && (now - lastExternalStatusExportUptime) < 15.0 {
+            completion?(url)
             return
         }
         lastExternalStatusExportUptime = now
@@ -895,6 +939,9 @@ extension AppDelegate {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let data = try? encoder.encode(snapshot) {
                 try? data.write(to: url, options: .atomic)
+            }
+            if let completion {
+                DispatchQueue.main.async { completion(url) }
             }
         }
     }

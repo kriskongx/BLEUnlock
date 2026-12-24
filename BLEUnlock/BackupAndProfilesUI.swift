@@ -726,7 +726,7 @@ struct ActivityHistoryManagerView: View {
             switch self {
             case .all: return true
             case .lock:
-                return kind == .lockedAway || kind == .lockedSignalLost || kind == .lockedManual || kind == .lockCanceled
+                return [.lockedAway, .lockedSignalLost, .lockedManual, .lockedAntiTamper, .lockCanceled, .lockUnconfirmed].contains(kind)
             case .unlock:
                 return kind == .unlocked || kind == .woke
             case .pause:
@@ -734,7 +734,7 @@ struct ActivityHistoryManagerView: View {
             case .script:
                 return kind == .scriptExecuted || kind == .scriptFailed
             case .alert:
-                return kind == .intruded || kind == .powerUnplugged
+                return kind == .intruded || kind == .powerUnplugged || kind == .lockUnconfirmed
             }
         }
     }
@@ -767,6 +767,8 @@ struct ActivityHistoryManagerView: View {
         case .lockedAway: return ("lock.fill", t("ui_event_locked_away"), .orange)
         case .lockedSignalLost: return ("wifi.slash", t("ui_event_locked_lost"), .orange)
         case .lockedManual: return ("lock.fill", t("ui_event_locked_manual"), .secondary)
+        case .lockedAntiTamper: return ("lock.shield.fill", t("ui_lock_anti_tamper"), .orange)
+        case .lockUnconfirmed: return ("exclamationmark.triangle.fill", t("ui_lock_unconfirmed"), .red)
         case .unlocked: return ("lock.open.fill", t("ui_event_unlocked"), .green)
         case .woke: return ("sun.max.fill", t("ui_event_woke"), .accentColor)
         case .paused: return ("pause.circle.fill", t("ui_event_paused"), .accentColor)
@@ -1434,7 +1436,7 @@ struct WiFiProfilesManagerView: View {
                         )) {
                             Text(t("ui_profiles_script_none")).tag("")
                             ForEach(store.customScripts) { script in
-                                Text(script.displayName).tag(script.id.uuidString)
+                                Text(script.displayLabel).tag(script.id.uuidString)
                             }
                         }
                         .labelsHidden()
@@ -1453,7 +1455,7 @@ struct WiFiProfilesManagerView: View {
                                         binding.wrappedValue.lockRSSI = max(-95, clamped)
                                     }
                                 }
-                            ), in: -90 ... -30, step: 1)
+                            ), in: -95 ... -30, step: 1)
                             Text("\(binding.wrappedValue.unlockRSSI) dBm")
                                 .font(.system(size: 11.5).monospacedDigit())
                                 .frame(width: 62, alignment: .trailing)
@@ -1471,7 +1473,7 @@ struct WiFiProfilesManagerView: View {
                                         binding.wrappedValue.unlockRSSI = min(-30, clamped)
                                     }
                                 }
-                            ), in: -95 ... -40, step: 1)
+                            ), in: -95 ... -30, step: 1)
                             Text("\(binding.wrappedValue.lockRSSI) dBm")
                                 .font(.system(size: 11.5).monospacedDigit())
                                 .frame(width: 62, alignment: .trailing)
@@ -1485,6 +1487,8 @@ struct WiFiProfilesManagerView: View {
                             Text("15s").tag(15)
                             Text("30s").tag(30)
                             Text("60s").tag(60)
+                            Text("120s").tag(120)
+                            Text("300s").tag(300)
                         }
                         .labelsHidden()
                         .frame(width: AppPickerWidth.standard)
@@ -1578,7 +1582,7 @@ struct WiFiProfilesManagerView: View {
         }
         if let scriptID = profile.onEnterScriptID,
            let script = store.customScripts.first(where: { $0.id == scriptID }) {
-            parts.append("⚡ \(script.displayName)")
+            parts.append("⚡ \(script.displayLabel)")
         }
         return parts.isEmpty ? "Wi-Fi: -" : parts.joined(separator: " · ")
     }

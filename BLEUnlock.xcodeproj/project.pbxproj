@@ -8,6 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		C0DE00000000000000000001 /* ProximityEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000002 /* ProximityEvidence.swift */; };
+		C0DE00000000000000000045 /* ScreenLockService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000046 /* ScreenLockService.swift */; };
+		C0DE00000000000000000047 /* ProximityTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000048 /* ProximityTuning.swift */; };
+		C0DE00000000000000000049 /* SignalTuningUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000004A /* SignalTuningUI.swift */; };
+		C0DE0000000000000000004B /* SignalTuningService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000004C /* SignalTuningService.swift */; };
+		C0DE0000000000000000004D /* ReturnBrief.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000004E /* ReturnBrief.swift */; };
+		C0DE0000000000000000004F /* ReturnBriefService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000050 /* ReturnBriefService.swift */; };
+		C0DE00000000000000000051 /* ReturnBriefUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000052 /* ReturnBriefUI.swift */; };
 		C0DE00000000000000000003 /* ModernUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000004 /* ModernUI.swift */; };
 		C0DE00000000000000000009 /* SettingsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000000A /* SettingsUI.swift */; };
 		C0DE0000000000000000000B /* RSSIChartUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000000C /* RSSIChartUI.swift */; };
@@ -72,6 +79,13 @@
 
 /* Begin PBXFileReference section */
 		C0DE00000000000000000002 /* ProximityEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProximityEvidence.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000046 /* ScreenLockService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenLockService.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000048 /* ProximityTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProximityTuning.swift; sourceTree = "<group>"; };
+		C0DE0000000000000000004A /* SignalTuningUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalTuningUI.swift; sourceTree = "<group>"; };
+		C0DE0000000000000000004C /* SignalTuningService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalTuningService.swift; sourceTree = "<group>"; };
+		C0DE0000000000000000004E /* ReturnBrief.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBrief.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000050 /* ReturnBriefService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBriefService.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000052 /* ReturnBriefUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBriefUI.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000004 /* ModernUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernUI.swift; sourceTree = "<group>"; };
 		C0DE0000000000000000000A /* SettingsUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsUI.swift; sourceTree = "<group>"; };
 		C0DE0000000000000000000C /* RSSIChartUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSIChartUI.swift; sourceTree = "<group>"; };
@@ -188,6 +202,13 @@
 				3D600A35226CC1A40068FB7B /* Localizable.strings */,
 				3DD4B665226C1DF200451B7B /* BLE.swift */,
 				C0DE00000000000000000002 /* ProximityEvidence.swift */,
+				C0DE00000000000000000046 /* ScreenLockService.swift */,
+				C0DE00000000000000000048 /* ProximityTuning.swift */,
+				C0DE0000000000000000004A /* SignalTuningUI.swift */,
+				C0DE0000000000000000004C /* SignalTuningService.swift */,
+				C0DE0000000000000000004E /* ReturnBrief.swift */,
+				C0DE00000000000000000050 /* ReturnBriefService.swift */,
+				C0DE00000000000000000052 /* ReturnBriefUI.swift */,
 				C0DE00000000000000000004 /* ModernUI.swift */,
 				C0DE0000000000000000000A /* SettingsUI.swift */,
 				C0DE0000000000000000000C /* RSSIChartUI.swift */,
@@ -401,6 +422,13 @@
 				3DD4B654226C1C3200451B7B /* AppDelegate.swift in Sources */,
 				3DD4B666226C1DF200451B7B /* BLE.swift in Sources */,
 				C0DE00000000000000000001 /* ProximityEvidence.swift in Sources */,
+				C0DE00000000000000000045 /* ScreenLockService.swift in Sources */,
+				C0DE00000000000000000047 /* ProximityTuning.swift in Sources */,
+				C0DE00000000000000000049 /* SignalTuningUI.swift in Sources */,
+				C0DE0000000000000000004B /* SignalTuningService.swift in Sources */,
+				C0DE0000000000000000004D /* ReturnBrief.swift in Sources */,
+				C0DE0000000000000000004F /* ReturnBriefService.swift in Sources */,
+				C0DE00000000000000000051 /* ReturnBriefUI.swift in Sources */,
 				C0DE00000000000000000003 /* ModernUI.swift in Sources */,
 				C0DE00000000000000000009 /* SettingsUI.swift in Sources */,
 				C0DE0000000000000000000B /* RSSIChartUI.swift in Sources */,

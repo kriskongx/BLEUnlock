@@ -312,10 +312,17 @@ extension AppDelegate {
         return result == "played"
     }
 
+    func cancelPendingMediaResume() {
+        mediaResumeWorkItem?.cancel()
+        mediaResumeWorkItem = nil
+    }
+
     func pauseNowPlaying() {
+        cancelPendingMediaResume()
         guard prefs.bool(forKey: "pauseItunes") else { return }
         let enabled = enabledMediaApps()
         guard !enabled.isEmpty else { return }
+        let briefID = returnBriefs.active?.id
 
         mediaControlQueue.async {
             self.pausedMediaAppsLock.lock()
@@ -329,6 +336,12 @@ extension AppDelegate {
                     self.pausedMediaAppsLock.lock()
                     self.pausedMediaApps.insert(app)
                     self.pausedMediaAppsLock.unlock()
+                    if let briefID {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.returnBriefs.active?.id == briefID else { return }
+                            self.recordBriefEvent(.mediaPaused)
+                        }
+                    }
                     bleDebugLog("Paused \(app.displayName)")
                 }
             }
@@ -336,8 +349,12 @@ extension AppDelegate {
     }
 
     func playNowPlaying() {
+        cancelPendingMediaResume()
         guard prefs.bool(forKey: "pauseItunes") else { return }
-        mediaControlQueue.asyncAfter(deadline: .now() + 0.5) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            // Never resume playback if the Mac re-locked during the 0.5s delay.
+            guard !self.isScreenLocked() else { return }
             self.pausedMediaAppsLock.lock()
             let appsToResume = self.pausedMediaApps
             self.pausedMediaApps.removeAll()
@@ -345,6 +362,7 @@ extension AppDelegate {
             guard !appsToResume.isEmpty else { return }
 
             for app in ManagedMediaApp.allCases where appsToResume.contains(app) && self.isRunning(app) {
+                guard !self.isScreenLocked() else { return }
                 guard self.hasAutomationPermission(for: app) else { continue }
                 let result = self.runAppleScript(self.resumeScript(for: app), label: "resume \(app.displayName)")
                 if self.didResumeMediaApp(app, result: result) {
@@ -352,5 +370,7 @@ extension AppDelegate {
                 }
             }
         }
+        mediaResumeWorkItem = work
+        mediaControlQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 }

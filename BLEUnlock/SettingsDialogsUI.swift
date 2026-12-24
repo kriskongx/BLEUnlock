@@ -887,7 +887,9 @@ struct UpdateInstallerView: View {
         .padding(.bottom, 18)
         .frame(width: 400)
         .ignoresSafeArea(.container, edges: .top)
-        .onChange(of: store.state) { _ in
+        .onChange(of: store.state) { newState in
+            // Avoid re-running full AppKit layoutSubtreeIfNeeded() on every byte chunk while downloading.
+            if case .downloading(let received, _) = newState, received > 0 { return }
             onLayoutChange()
         }
         .onChange(of: store.package) { _ in
@@ -975,7 +977,7 @@ struct UpdateInstallerView: View {
 
 struct URLSchemeGuideView: View {
     private struct CommandEntry: Identifiable {
-        let id = UUID()
+        var id: String { url }
         let url: String
         let descKey: String
     }

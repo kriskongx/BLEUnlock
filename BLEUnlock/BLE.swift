@@ -73,20 +73,26 @@ func refreshPairedDevicesCache() {
     }
 }
 
-func resolveMACForDeviceName(_ name: String) -> String? {
+func resolveAllMACsForDeviceName(_ name: String) -> [String] {
     refreshPairedDevicesCache()
-    guard let devices = cachedPairedDevices else { return nil }
-    // Collect all name matches
+    guard let devices = cachedPairedDevices else { return [] }
     let matches = devices.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-    if matches.isEmpty { return nil }
-    if matches.count == 1 { return matches[0].address }
-    // Ambiguous: prefer the entry with a device class (classic Bluetooth paired device)
-    // over BLE-only entries which typically have no device class.
-    if let classic = matches.first(where: { $0.hasDeviceClass }) {
-        return classic.address
+    guard !matches.isEmpty else { return [] }
+    // Prefer classic Bluetooth entries first, then BLE-only, deduplicated by canonical MAC.
+    let ordered = matches.filter(\.hasDeviceClass) + matches.filter { !$0.hasDeviceClass }
+    var seen = Set<String>()
+    var result: [String] = []
+    for item in ordered {
+        let norm = canonicalMAC(item.address)
+        if seen.insert(norm).inserted {
+            result.append(item.address)
+        }
     }
-    // All are BLE-only — return the first
-    return matches[0].address
+    return result
+}
+
+func resolveMACForDeviceName(_ name: String) -> String? {
+    resolveAllMACsForDeviceName(name).first
 }
 
 class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
@@ -94,7 +100,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     let LOCK_DISABLED = -100
     var centralMgr : CBCentralManager!
     var devices : [UUID : Device] = [:]
-    var delegate: BLEDelegate?
+    weak var delegate: BLEDelegate?
     var scanMode = false
     /// The device menu is open and lists nearby devices.
     var menuScanning = false
@@ -126,7 +132,9 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         var watchdogTimer: Timer?
         var nameGraceTimer: Timer?
         var readsPending = 0
-        var gotNameOrValue = false
+        var gotConcreteName = false
+        var gotDeviceInfoValue = false
+        var gotModelValue = false
         var readError = false
 
         init(uuid: UUID, isScopedMonitored: Bool) {
@@ -168,6 +176,18 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         updatedUUIDs.remove(oldUUID)
         updatedUUIDs.insert(newUUID)
         if let oldState = monitoredStates.removeValue(forKey: oldUUID) {
+            // Stop active-mode/connection timers tied to the old peripheral before
+            // moving the state over, and clear any pre-existing state at newUUID.
+            oldState.activeModeTimer?.invalidate()
+            oldState.activeModeTimer = nil
+            oldState.connectionTimer?.invalidate()
+            oldState.connectionTimer = nil
+            if let oldPeripheral = oldState.peripheral, oldPeripheral.identifier != newUUID {
+                centralMgr.cancelPeripheralConnection(oldPeripheral)
+            }
+            if let overwritten = monitoredStates.removeValue(forKey: newUUID) {
+                overwritten.invalidateTimers()
+            }
             // Keep the state's own uuid in sync with its dictionary key; otherwise
             // callbacks keyed by `state.uuid` (RSSI history, offsets, roles, logs)
             // keep targeting the stale UUID after rotation.
@@ -204,8 +224,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var rssiOffsetProvider: ((UUID) -> Int)?
     /// Optional per-device proximity role provider (both / unlockOnly / lockOnly).
     var deviceRoleProvider: ((UUID) -> DeviceRole)?
-    /// Optional callback invoked when a monitored device observes a calibrated RSSI sample.
-    var onCalibratedRSSI: ((UUID, Int) -> Void)?
+    /// Optional lookup returning whether a canonical MAC is already known to belong
+    /// to another device outside `devices` (e.g., persisted `deviceMACs` or `recentDevices`).
+    var externalMACConflictChecker: ((String, Device) -> Bool)?
+    /// Device, calibrated input, filtered output and original sample timestamp.
+    var onCalibratedRSSI: ((UUID, Int, Int, TimeInterval) -> Void)?
     var lastAuthorizationRefreshAt = 0.0
     let minimumAuthorizationRefreshInterval = 2.0
     var monitoringSuspended = false
@@ -262,6 +285,17 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         menuScanning = true
         scanMode = true
         scanForPeripherals()
+        // Allow visible monitored or Apple devices that still lack a hardware model
+        // to re-probe when the user explicitly opens the device menu.
+        for (uuid, device) in devices where device.isVisible && device.normalizedName(device.model) == nil {
+            if isMonitoring(uuid: uuid) || device.isAppleDevice {
+                if var rec = gattInfoState[uuid], !rec.resolved {
+                    rec.backoffUntil = 0
+                    rec.attempts = 0
+                    gattInfoState[uuid] = rec
+                }
+            }
+        }
         // Immediately probe already-visible connectable devices (strongest first)
         // that were discovered while the menu was closed.
         let candidates = devices.values
@@ -272,6 +306,16 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 tryGATTConnectForInfo(peripheral)
             }
         }
+    }
+
+    func retryMissingDeviceInfoProbes() {
+        for (uuid, device) in devices where device.normalizedName(device.model) == nil {
+            gattInfoState.removeValue(forKey: uuid)
+            if device.isVisible, let peripheral = device.peripheral {
+                tryGATTConnectForInfo(peripheral)
+            }
+        }
+        scanForPeripherals()
     }
 
     func stopScanning() {
@@ -344,11 +388,14 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     func resumeMonitoringAfterSystemWake() {
         guard monitoringSuspended else { return }
         monitoringSuspended = false
-        // Give never-reseen devices a start time so a device that stays absent
-        // after wake can still time out to `.lost` instead of blocking all-away forever.
+        // Give never-reseen devices a start time and re-arm signal loss timers
+        // so devices that stay absent after wake can still trigger `.lost`.
         let now = ProcessInfo.processInfo.systemUptime
-        for state in monitoredStates.values where state.evidence.lastSampleAt == nil {
-            state.evidence = ProximityEvidence(startedAt: now)
+        for state in monitoredStates.values {
+            if state.evidence.lastSampleAt == nil {
+                state.evidence = ProximityEvidence(startedAt: now)
+            }
+            resetSignalTimer(for: state)
         }
         guard scanMode || !monitoredUUIDs.isEmpty else { return }
         scanForPeripherals()
@@ -396,13 +443,19 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             resetSignalTimer(for: state)
         }
 
-        presence = !uuids.isEmpty
+        presence = uuids.contains { role(for: $0).allowsUnlock }
         shouldLock = false
         updateAggregateRSSI()
         if !uuids.isEmpty {
             scanMode = true
+            scanForPeripherals()
+        } else if !menuScanning {
+            scanMode = false
+            resetGATTInfoConnectState()
+            if centralMgr.state == .poweredOn {
+                centralMgr.stopScan()
+            }
         }
-        scanForPeripherals()
     }
 
     func setUnlockDeviceLogic(_ logic: UnlockDeviceLogic) {
@@ -561,10 +614,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             state.proximityTimer = nil
             state.evidence.expireSignal()
             self.updateAggregateRSSI()
-            if state.presence {
-                state.presence = false
-                self.updateAggregatePresence(reason: "lost", device: state.uuid, deviceRSSI: lastRSSI)
-            } else if self.shouldLock {
+            let hadPresence = state.presence
+            let wasShouldLock = self.shouldLock
+            state.presence = false
+            self.updateAggregatePresence(reason: "lost", device: state.uuid, deviceRSSI: lastRSSI)
+            if !hadPresence && wasShouldLock && self.shouldLock {
                 // Device was already away; its timeout may be the last missing
                 // piece of an all-away decision. Re-arm automatic lock checks.
                 self.delegate?.updatePresence(shouldUnlock: self.presence, shouldLock: true,
@@ -581,13 +635,23 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         case .poweredOn:
             bleDebugLog("Bluetooth powered on")
             lastAuthorizationRefreshAt = 0
-            if !monitoringSuspended && !monitoredStates.values.contains(where: { $0.active }) {
+            if !monitoringSuspended {
+                let now = ProcessInfo.processInfo.systemUptime
+                for state in monitoredStates.values {
+                    if state.evidence.lastSampleAt == nil {
+                        state.evidence = ProximityEvidence(startedAt: now)
+                    }
+                    if state.signalTimer == nil {
+                        resetSignalTimer(for: state)
+                    }
+                }
                 scanForPeripherals()
             }
             powerWarn = false
         case .poweredOff:
             bleDebugLog("Bluetooth powered off")
             lastAuthorizationRefreshAt = 0
+            resetGATTInfoConnectState()
             for state in monitoredStates.values {
                 state.invalidateTimers()
                 state.lastRSSI = nil
@@ -600,6 +664,19 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if powerWarn {
                 powerWarn = false
                 delegate?.bluetoothPowerWarn()
+            }
+        case .resetting:
+            bleDebugLog("Bluetooth resetting")
+            resetGATTInfoConnectState()
+            for state in monitoredStates.values {
+                state.activeModeTimer?.invalidate()
+                state.activeModeTimer = nil
+                state.connectionTimer?.invalidate()
+                state.connectionTimer = nil
+                state.peripheral = nil
+            }
+            for device in devices.values {
+                device.peripheral = nil
             }
         default:
             break
@@ -625,7 +702,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
               let estimatedRSSI = state.evidence.filteredRSSI else { return }
         state.lastRSSI = estimatedRSSI
         state.lastKnownRSSI = estimatedRSSI
-        onCalibratedRSSI?(state.uuid, estimatedRSSI)
+        onCalibratedRSSI?(state.uuid, effectiveRSSI, estimatedRSSI, now)
         updateAggregateRSSI()
 
         if state.evidence.isStablyClose(now: now, maxSampleGap: gap) {
@@ -673,6 +750,16 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         resetSignalTimer(for: state)
     }
 
+    /// Preserve real loss deadlines. A configuration edit is not evidence that
+    /// a device has just advertised, entered or left.
+    func invalidateTuningEvidence() {
+        for state in monitoredStates.values {
+            state.proximityTimer?.invalidate()
+            state.proximityTimer = nil
+            state.evidence.expireSignal()
+        }
+    }
+
     /// Re-evaluates proximity timers immediately after the user changes lock/unlock RSSI or delay.
     func recheckProximityAfterThresholdChange() {
         let now = ProcessInfo.processInfo.systemUptime
@@ -681,7 +768,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         let effectiveUnlock = unlockRSSI == UNLOCK_DISABLED ? lockRSSI : unlockRSSI
         for state in monitoredStates.values {
             guard let rssi = state.lastRSSI else { continue }
-            _ = state.evidence.observe(rssi: rssi, now: now, unlockRSSI: effectiveUnlock, lockRSSI: effectiveLock, maxSampleGap: gap)
+            // Only re-evaluate using the original observation timestamp if the sample
+            // is still fresh; never fabricate a new timestamp for stale readings.
+            if let lastAt = state.evidence.lastSampleAt, now - lastAt <= gap {
+                _ = state.evidence.observe(rssi: rssi, now: lastAt, unlockRSSI: effectiveUnlock, lockRSSI: effectiveLock, maxSampleGap: gap)
+            }
             if rssi >= effectiveLock {
                 state.proximityTimer?.invalidate()
                 state.proximityTimer = nil
@@ -701,8 +792,10 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 }
             }
         }
+        let wasShouldLock = shouldLock
+        let wasPresence = presence
         updateAggregatePresence(reason: "threshold", notify: true)
-        if shouldLock {
+        if shouldLock && shouldLock == wasShouldLock && presence == wasPresence {
             delegate?.updatePresence(shouldUnlock: presence, shouldLock: shouldLock, reason: "threshold", device: nil, deviceRSSI: nil)
         }
     }
@@ -720,7 +813,8 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if record.backoffUntil > Date().timeIntervalSince1970 { return false }
         }
         if gattInfoScopeMatch(device) {
-            return device.manufacture == nil && device.model == nil
+            return device.normalizedName(device.model) == nil
+                || (device.normalizedName(device.manufacture) == nil && !device.isAppleDevice)
         }
         guard menuScanning, !monitoringSuspended, centralMgr.state == .poweredOn else { return false }
         guard device.isVisible else { return false }
@@ -731,14 +825,41 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         return attempts < gattInfoUnknownMaxAttempts
     }
 
+    private func shouldDisconnectAfterGATTInfoProbe(_ uuid: UUID) -> Bool {
+        !isMonitoring(uuid: uuid) || passiveMode
+    }
+
+    private func requiresModelForGATTInfoSuccess(_ device: Device?, probe: ActiveGATTInfoProbe) -> Bool {
+        guard let device else { return false }
+        return device.isAppleDevice || probe.isScopedMonitored
+    }
+
+    private func isGATTInfoProbeSatisfied(_ probe: ActiveGATTInfoProbe, device: Device?) -> Bool {
+        if requiresModelForGATTInfoSuccess(device, probe: probe) {
+            if probe.gotModelValue || device?.normalizedName(device?.model) != nil {
+                return true
+            }
+            // Non-Apple monitored devices may expose only ManufacturerName without ModelName.
+            if let device, !device.isAppleDevice, probe.gotDeviceInfoValue {
+                return true
+            }
+            return false
+        }
+        return probe.gotDeviceInfoValue || probe.gotConcreteName
+    }
+
     /// Scope filter: monitored itself, or real identifying name/MAC matches a monitored device.
     private func gattInfoScopeMatch(_ device: Device) -> Bool {
         if isMonitoring(uuid: device.uuid) { return true }
-        if let name = device.resolvedIdentifyingName(), !name.isEmpty {
-            return devices.contains { isMonitoring(uuid: $0.key) && $0.value.resolvedIdentifyingName() == name }
+        if let name = device.resolvedIdentifyingName(), !name.isEmpty,
+           devices.contains(where: { isMonitoring(uuid: $0.key) && $0.value.resolvedIdentifyingName() == name }) {
+            return true
         }
         if let mac = device.macAddr {
-            return devices.contains { isMonitoring(uuid: $0.key) && $0.value.macAddr == mac }
+            let norm = canonicalMAC(mac)
+            if devices.contains(where: { isMonitoring(uuid: $0.key) && $0.value.macAddr.map(canonicalMAC) == norm }) {
+                return true
+            }
         }
         return false
     }
@@ -795,7 +916,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             guard let self = self else { return }
             guard self.activeGATTInfoProbes[peripheral.identifier] != nil else { return }
             self.finishGATTInfoConnect(peripheral, outcome: .timeout)
-            if !self.isMonitoring(uuid: peripheral.identifier) {
+            if self.shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                 self.centralMgr.cancelPeripheralConnection(peripheral)
             }
         })
@@ -835,14 +956,17 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         probe.invalidateTimers()
 
         let now = Date().timeIntervalSince1970
+        let device = devices[peripheral.identifier]
+        let missingModelRetry = (device?.isAppleDevice == true || probe.isScopedMonitored)
+            && device?.normalizedName(device?.model) == nil
         var record = gattInfoState[peripheral.identifier] ?? GATTInfoRecord()
         switch outcome {
         case .success:
             record.resolved = true
         case .noService:
-            record.backoffUntil = now + 900
+            record.backoffUntil = now + (missingModelRetry ? 60 : 900)
         case .readError:
-            record.backoffUntil = now + 300
+            record.backoffUntil = now + (missingModelRetry ? 45 : 300)
         case .failed, .disconnected, .timeout:
             record.backoffUntil = now + 60
         }
@@ -875,7 +999,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         activeGATTInfoProbes.removeAll()
         for probe in active {
             probe.invalidateTimers()
-            if let peripheral = devices[probe.uuid]?.peripheral, !isMonitoring(uuid: probe.uuid) {
+            if let peripheral = devices[probe.uuid]?.peripheral, shouldDisconnectAfterGATTInfoProbe(probe.uuid) {
                 centralMgr.cancelPeripheralConnection(peripheral)
             }
         }
@@ -886,24 +1010,37 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         return ma != mb
     }
 
-    /// Resolve a paired MAC by Bluetooth name only if no other currently-visible
-    /// device (or device with a different hardware model) already claims that MAC.
-    /// Prevents two physical iPhones with the same name (e.g. "Mr.Kong Iphone")
-    /// from collapsing onto one MAC and hiding the second phone.
-    private func resolveUniquePairedMAC(for device: Device) -> String? {
-        guard let rawName = device.rawBluetoothName,
-              let candidateMAC = resolveMACForDeviceName(rawName) else { return nil }
-        let normalized = canonicalMAC(candidateMAC)
-        for (otherUUID, other) in devices where otherUUID != device.uuid {
-            guard let otherMAC = other.macAddr, canonicalMAC(otherMAC) == normalized else { continue }
-            if hasConflictingModel(device, other) {
-                return nil
-            }
-            if other.isVisible {
-                return nil
-            }
+    /// Resolve a paired MAC by Bluetooth name only when elimination yields a single
+    /// unambiguous MAC not already claimed by another visible, conflicting, or
+    /// externally tracked device. Prevents two physical iPhones with the same name
+    /// (e.g. "Mr.Kong Iphone") from stealing each other's MAC while allowing the
+    /// second phone to claim the remaining paired address.
+    func resolveUniquePairedMAC(for device: Device, candidates overrideCandidates: [String]? = nil) -> String? {
+        let candidates: [String]
+        if let overrideCandidates {
+            candidates = overrideCandidates
+        } else {
+            guard let rawName = device.rawBluetoothName else { return nil }
+            candidates = resolveAllMACsForDeviceName(rawName)
         }
-        return candidateMAC
+        guard !candidates.isEmpty else { return nil }
+        let available = candidates.filter { candidateMAC in
+            let normalized = canonicalMAC(candidateMAC)
+            for (otherUUID, other) in devices where otherUUID != device.uuid {
+                guard let otherMAC = other.macAddr, canonicalMAC(otherMAC) == normalized else { continue }
+                if hasConflictingModel(device, other) || other.isVisible {
+                    return false
+                }
+            }
+            if candidates.count > 1, externalMACConflictChecker?(normalized, device) == true {
+                return false
+            }
+            return true
+        }
+        if candidates.count > 1 {
+            return available.count == 1 ? available[0] : nil
+        }
+        return available.first
     }
 
     @discardableResult
@@ -1018,16 +1155,20 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                     resolvedMAC = dbMAC
                 }
                 if resolvedMAC == nil,
-                   let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-                   let mac = resolveMACForDeviceName(advName.trimmingCharacters(in: .whitespaces)) {
-                    resolvedMAC = mac
-                    macFromNameLookup = true
+                   let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String {
+                    let candidates = resolveAllMACsForDeviceName(advName.trimmingCharacters(in: .whitespaces))
+                    if candidates.count == 1 {
+                        resolvedMAC = candidates[0]
+                        macFromNameLookup = true
+                    }
                 }
                 if resolvedMAC == nil,
-                   let pn = peripheral.name?.trimmingCharacters(in: .whitespaces), !pn.isEmpty,
-                   let mac = resolveMACForDeviceName(pn) {
-                    resolvedMAC = mac
-                    macFromNameLookup = true
+                   let pn = peripheral.name?.trimmingCharacters(in: .whitespaces), !pn.isEmpty {
+                    let candidates = resolveAllMACsForDeviceName(pn)
+                    if candidates.count == 1 {
+                        resolvedMAC = candidates[0]
+                        macFromNameLookup = true
+                    }
                 }
                 if resolvedMAC == nil {
                     macInheritLog(" BLE-discover: uuid=\(peripheral.identifier.uuidString) NO MAC resolved")
@@ -1104,7 +1245,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                     
                     // Post-hoc MAC correlation: check again now that device.macAddr is set
                     if let mac = device.macAddr,
-                       let matched = findKnownDeviceByMAC(newMAC: mac, knownDevices: devices.filter { $0.key != peripheral.identifier }),
+                       let matched = findKnownDeviceByMAC(newMAC: mac, knownDevices: devices, excluding: peripheral.identifier),
                        !hasConflictingModel(device, matched) {
                         // Defer if old UUID still visible and monitored (same logic as discover:merged)
                         if isMonitoring(uuid: matched.uuid) && matched.isVisible {
@@ -1114,10 +1255,18 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                         } else {
                             macInheritLog(" Late-correlation(new): merging \(peripheral.identifier.uuidString) -> \(matched.uuid.uuidString)")
                             bleDebugLog("Late correlation: merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
+                            matched.scanTimer?.invalidate()
+                            matched.scanTimer = nil
                             let dr = remapMonitoredUUID(from: matched.uuid, to: peripheral.identifier, peripheral: peripheral)
                             devices.removeValue(forKey: matched.uuid)
+                            gattInfoState.removeValue(forKey: matched.uuid)
                             DispatchQueue.main.async { [weak self] in
-                                if dr { self?.delegate?.replaceMonitoredDevice(oldUUID: matched.uuid, with: device) }
+                                if dr {
+                                    self?.delegate?.replaceMonitoredDevice(oldUUID: matched.uuid, with: device)
+                                } else {
+                                    self?.delegate?.removeDevice(device: matched)
+                                    self?.delegate?.newDevice(device: device)
+                                }
                             }
                         }
                     } else {
@@ -1142,18 +1291,25 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 // UUID if it broadcasts the same MAC and does not conflict on hardware model.
                 var didLateCorrelate = false
                 if let mac = device.macAddr,
-                   let matched = findKnownDeviceByMAC(newMAC: mac, knownDevices: devices.filter { $0.key != peripheral.identifier }),
+                   let matched = findKnownDeviceByMAC(newMAC: mac, knownDevices: devices, excluding: peripheral.identifier),
                    !hasConflictingModel(device, matched) {
                     if !isMonitoring(uuid: matched.uuid) || !matched.isVisible {
                         // Old UUID is either unmonitored or invisible → safe to merge + remap
                         macInheritLog(" Late-correlation(update): merging \(peripheral.identifier.uuidString) -> \(matched.uuid.uuidString)")
                         bleDebugLog("Late correlation (update): merging \(peripheral.identifier.uuidString) into \(matched.uuid.uuidString)")
+                        matched.scanTimer?.invalidate()
+                        matched.scanTimer = nil
                         let dr = remapMonitoredUUID(from: matched.uuid, to: peripheral.identifier, peripheral: peripheral)
                         devices.removeValue(forKey: matched.uuid)
+                        gattInfoState.removeValue(forKey: matched.uuid)
                         didLateCorrelate = true
                         DispatchQueue.main.async { [weak self] in
-                            if dr { self?.delegate?.replaceMonitoredDevice(oldUUID: matched.uuid, with: device) }
-                            else { self?.delegate?.updateDevice(device: device) }
+                            if dr {
+                                self?.delegate?.replaceMonitoredDevice(oldUUID: matched.uuid, with: device)
+                            } else {
+                                self?.delegate?.removeDevice(device: matched)
+                                self?.delegate?.updateDevice(device: device)
+                            }
                         }
                     } else if !hadMAC {
                         macInheritLog(" Late-correlation(update)-deferred: old-uuid=\(matched.uuid.uuidString) still visible")
@@ -1178,9 +1334,10 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         peripheral.delegate = self
         if handlePeripheralNameUpdate(peripheral, context: "connect:name"),
            let probe = activeGATTInfoProbes[peripheral.identifier] {
-            probe.gotNameOrValue = true
+            probe.gotConcreteName = true
         }
-        if scanMode {
+        let missingModel = devices[peripheral.identifier].map { $0.normalizedName($0.model) == nil } ?? false
+        if scanMode || activeGATTInfoProbes[peripheral.identifier] != nil || missingModel {
             peripheral.discoverServices([DeviceInformation])
         }
         if monitoringSuspended {
@@ -1220,17 +1377,31 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let state = monitoredState(for: peripheral) else { return }
         let rssi = RSSI.intValue
         guard error == nil, (-126..<0).contains(rssi) else { return }
+        if let device = devices[peripheral.identifier] {
+            device.rssi = rssi
+            device.isVisible = true
+            resetScanTimer(device: device)
+        }
         updateMonitoredState(state, rssi: rssi)
         state.lastReadAt = Date().timeIntervalSince1970
 
         if state.activeModeTimer == nil && !passiveMode {
             bleDebugLog("Entering active mode for \(state.uuid)")
-            state.activeModeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self, weak state, weak peripheral] _ in
-                guard let self = self, let state = state, let peripheral = peripheral else { return }
+            state.activeModeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self, weak state, weak peripheral] timer in
+                guard let self = self, let state = state else {
+                    timer.invalidate()
+                    return
+                }
+                guard let peripheral = peripheral else {
+                    timer.invalidate()
+                    state.activeModeTimer = nil
+                    self.scanForPeripherals()
+                    return
+                }
                 if Date().timeIntervalSince1970 > state.lastReadAt + 10 {
                     bleDebugLog("Falling back to passive mode for \(state.uuid)")
                     self.centralMgr.cancelPeripheralConnection(peripheral)
-                    state.activeModeTimer?.invalidate()
+                    timer.invalidate()
                     state.activeModeTimer = nil
                     self.scanForPeripherals()
                 } else if peripheral.state == .connected {
@@ -1253,10 +1424,11 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         let gotConcreteName = handlePeripheralNameUpdate(peripheral, context: "delegate:didUpdateName")
         guard let probe = activeGATTInfoProbes[peripheral.identifier] else { return }
         if gotConcreteName {
-            probe.gotNameOrValue = true
+            probe.gotConcreteName = true
             if probe.nameGraceTimer != nil {
-                finishGATTInfoConnect(peripheral, outcome: .success)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                let satisfied = isGATTInfoProbeSatisfied(probe, device: devices[peripheral.identifier])
+                finishGATTInfoConnect(peripheral, outcome: satisfied ? .success : .noService)
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1269,7 +1441,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if error != nil {
             if probe != nil {
                 finishGATTInfoConnect(peripheral, outcome: .readError)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1278,7 +1450,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let services = peripheral.services else {
             if probe != nil {
                 finishGATTInfoConnect(peripheral, outcome: .noService)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1290,23 +1462,30 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             peripheral.discoverCharacteristics([ManufacturerName, ModelName], for: service)
         }
         if !foundDeviceInformation, let probe = probe {
-            if handlePeripheralNameUpdate(peripheral, context: "didDiscoverServices:name") || probe.gotNameOrValue {
+            if handlePeripheralNameUpdate(peripheral, context: "didDiscoverServices:name") {
+                probe.gotConcreteName = true
+            }
+            let device = devices[peripheral.identifier]
+            if isGATTInfoProbeSatisfied(probe, device: device) {
                 finishGATTInfoConnect(peripheral, outcome: .success)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
                 return
             }
             // CoreBluetooth reads GAP Device Name (0x2A00) internally and reports it
             // via peripheralDidUpdateName(_:). Give it a brief grace window before disconnecting.
-            if menuScanning && !isMonitoring(uuid: peripheral.identifier) {
+            if menuScanning && !isMonitoring(uuid: peripheral.identifier) && !probe.gotConcreteName {
                 probe.nameGraceTimer?.invalidate()
                 probe.nameGraceTimer = Timer.scheduledTimer(withTimeInterval: gattInfoNameGraceInterval, repeats: false, block: { [weak self] _ in
                     guard let self = self else { return }
                     guard let activeProbe = self.activeGATTInfoProbes[peripheral.identifier] else { return }
-                    let gotName = self.handlePeripheralNameUpdate(peripheral, context: "grace:name") || activeProbe.gotNameOrValue
-                    self.finishGATTInfoConnect(peripheral, outcome: gotName ? .success : .noService)
-                    if !self.isMonitoring(uuid: peripheral.identifier) {
+                    if self.handlePeripheralNameUpdate(peripheral, context: "grace:name") {
+                        activeProbe.gotConcreteName = true
+                    }
+                    let satisfied = self.isGATTInfoProbeSatisfied(activeProbe, device: self.devices[peripheral.identifier])
+                    self.finishGATTInfoConnect(peripheral, outcome: satisfied ? .success : .noService)
+                    if self.shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                         self.centralMgr.cancelPeripheralConnection(peripheral)
                     }
                 })
@@ -1315,7 +1494,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 }
             } else {
                 finishGATTInfoConnect(peripheral, outcome: .noService)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1330,7 +1509,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if error != nil {
             if probe != nil {
                 finishGATTInfoConnect(peripheral, outcome: .readError)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1339,7 +1518,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let chars = service.characteristics else {
             if probe != nil {
                 finishGATTInfoConnect(peripheral, outcome: .noService)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
@@ -1354,9 +1533,12 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         }
         if let probe = probe {
             if infoChars == 0 {
-                let gotName = handlePeripheralNameUpdate(peripheral, context: "didDiscoverChars:name") || probe.gotNameOrValue
-                finishGATTInfoConnect(peripheral, outcome: gotName ? .success : .noService)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if handlePeripheralNameUpdate(peripheral, context: "didDiscoverChars:name") {
+                    probe.gotConcreteName = true
+                }
+                let satisfied = isGATTInfoProbeSatisfied(probe, device: devices[peripheral.identifier])
+                finishGATTInfoConnect(peripheral, outcome: satisfied ? .success : .noService)
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             } else {
@@ -1375,7 +1557,7 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
            let device = devices[peripheral.identifier],
            let cleaned = device.normalizedName(raw) {
             if let probe = probe {
-                probe.gotNameOrValue = true
+                probe.gotDeviceInfoValue = true
             }
             if characteristic.uuid == ManufacturerName {
                 device.manufacture = cleaned
@@ -1384,6 +1566,9 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             if characteristic.uuid == ModelName {
                 device.model = cleaned
+                if let probe = probe {
+                    probe.gotModelValue = true
+                }
                 if device.macAddr == nil {
                     device.macAddr = resolveUniquePairedMAC(for: device)
                 }
@@ -1398,16 +1583,17 @@ class BLE: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             probe.readsPending -= 1
             if probe.readsPending == 0 {
-                let outcome: GATTInfoOutcome = probe.gotNameOrValue ? .success
+                let satisfied = isGATTInfoProbeSatisfied(probe, device: devices[peripheral.identifier])
+                let outcome: GATTInfoOutcome = satisfied ? .success
                     : (probe.readError ? .readError : .noService)
                 finishGATTInfoConnect(peripheral, outcome: outcome)
-                if !isMonitoring(uuid: peripheral.identifier) {
+                if shouldDisconnectAfterGATTInfoProbe(peripheral.identifier) {
                     centralMgr.cancelPeripheralConnection(peripheral)
                 }
             }
         } else if probe == nil, let device = devices[peripheral.identifier],
-                  device.manufacture != nil, device.model != nil,
-                  !isMonitoring(uuid: device.uuid) {
+                  device.normalizedName(device.model) != nil,
+                  shouldDisconnectAfterGATTInfoProbe(device.uuid) {
             // Info read through a non-gated connection - release it.
             centralMgr.cancelPeripheralConnection(peripheral)
         }

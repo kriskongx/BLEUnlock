@@ -58,6 +58,7 @@ extension AppDelegate {
             customScriptEnabled: isCustomScriptEnabled(),
             customScriptsData: try? JSONEncoder().encode(scriptsToExport),
             notifyOnScriptFailure: isNotifyOnScriptFailureEnabled(),
+            notifyOnScriptSuccess: isNotifyOnScriptSuccessEnabled(),
             eventNotificationsEnabled: isEventNotificationsEnabled(),
             eventNotificationChannelsData: try? JSONEncoder().encode(channelsToExport),
             notificationQuietHours: notificationQuietHours(),
@@ -70,6 +71,7 @@ extension AppDelegate {
             antiTamperPlayAlarmSound: isAntiTamperPlayAlarmSoundEnabled(),
             antiTamperRelockOnIntruder: isAntiTamperRelockOnIntruderEnabled(),
             powerUnplugAlertEnabled: isPowerUnplugAlertEnabled(),
+            returnBriefSettings: returnBriefs.settings,
             externalStatusExportEnabled: isExternalStatusExportEnabled(),
             sanitizedSensitiveTokens: excludeSensitiveTokens,
             defaultPausePreset: defaultPausePreset().rawValue,
@@ -144,18 +146,42 @@ extension AppDelegate {
         setAutoLockSchedule(cfg.autoLockSchedule)
 
         setCustomScriptEnabled(cfg.customScriptEnabled)
+        let isSanitizedImport = cfg.sanitizedSensitiveTokens == true
         if let data = cfg.customScriptsData,
-           let items = try? JSONDecoder().decode([CustomScriptItem].self, from: data) {
+           var items = try? JSONDecoder().decode([CustomScriptItem].self, from: data) {
+            if isSanitizedImport {
+                let existingByID = Dictionary(uniqueKeysWithValues: customScripts().map { ($0.id, $0) })
+                for idx in items.indices where items[idx].customEnv.isEmpty {
+                    if let existing = existingByID[items[idx].id], !existing.customEnv.isEmpty {
+                        items[idx].customEnv = existing.customEnv
+                    }
+                }
+            }
             saveCustomScripts(items)
         }
         if let notifyFail = cfg.notifyOnScriptFailure {
             setNotifyOnScriptFailureEnabled(notifyFail)
         }
+        if let notifySuccess = cfg.notifyOnScriptSuccess {
+            setNotifyOnScriptSuccessEnabled(notifySuccess)
+        }
         if let notifEnabled = cfg.eventNotificationsEnabled {
             setEventNotificationsEnabled(notifEnabled)
         }
         if let data = cfg.eventNotificationChannelsData,
-           let channels = try? JSONDecoder().decode([EventNotificationChannel].self, from: data) {
+           var channels = try? JSONDecoder().decode([EventNotificationChannel].self, from: data) {
+            if isSanitizedImport {
+                let existingByID = Dictionary(uniqueKeysWithValues: eventNotificationChannels().map { ($0.id, $0) })
+                for idx in channels.indices {
+                    guard let existing = existingByID[channels[idx].id] else { continue }
+                    if channels[idx].tokenOrKey.isEmpty && !existing.tokenOrKey.isEmpty {
+                        channels[idx].tokenOrKey = existing.tokenOrKey
+                    }
+                    if channels[idx].endpointURL.contains("<redacted>") && !existing.endpointURL.isEmpty {
+                        channels[idx].endpointURL = existing.endpointURL
+                    }
+                }
+            }
             saveEventNotificationChannels(channels)
         }
         if let qh = cfg.notificationQuietHours {
@@ -189,6 +215,9 @@ extension AppDelegate {
         }
         if let unplug = cfg.powerUnplugAlertEnabled {
             setPowerUnplugAlertEnabled(unplug)
+        }
+        if let options = cfg.returnBriefSettings {
+            configureReturnBriefs(options)
         }
         if let extStatus = cfg.externalStatusExportEnabled {
             setExternalStatusExportEnabled(extStatus)
@@ -225,6 +254,9 @@ extension AppDelegate {
         }
         prefs.removeObject(forKey: prePresetSnapshotKey)
         falseLockAdvisor.reset()
+        startReplaySegment()
+        lastAutoLockScope = nil
+        tuningUndo = nil
         ble.recheckProximityAfterThresholdChange()
         updateStatusBarAppearance()
         notifyModernUI()
@@ -238,6 +270,8 @@ extension AppDelegate {
         webDAVAutoBackupWorkItem?.cancel()
         webDAVAutoBackupWorkItem = nil
         stopAllRunningScripts()
+        cancelPendingScreenLock()
+        automaticLockRetryAfter = 0
         cancelPreLockCountdownIfNeeded()
         cancelAutomaticLockChecks()
         if autoLockPaused {
@@ -258,12 +292,17 @@ extension AppDelegate {
         // Clear all in-memory caches and transient states
         deviceAliasesCache = nil
         deviceCachedNamesCache = nil
+        deviceCachedModelsCache = nil
+        clearRecentDevices()
         deviceRSSIOffsetsCache = nil
         deviceRolesCache = nil
         ignoredAssertionProcessesCache = nil
         trustedAudioDevicesCache = nil
         enabledMediaAppsCache = nil
         falseLockAdvisor.reset()
+        signalLearning = SignalLearningStore()
+        lastAutoLockScope = nil
+        tuningUndo = nil
         lastAutoLockAt = 0
         lastAutoLockRSSI = nil
         autoLockScheduleCache = nil
@@ -281,6 +320,7 @@ extension AppDelegate {
         activeWiFiProfileSnapshot = nil
         manualProfileOverrideID = nil
         suppressedAutoProfileSSID = nil
+        suppressedAutoProfileID = nil
         autoLockPausedByWiFiProfile = false
         wifiProfileTimer?.invalidate()
         wifiProfileTimer = nil
@@ -305,6 +345,8 @@ extension AppDelegate {
         monitorDevices(uuids: Set<UUID>())
 
         clearActivityHistory()
+        resetReturnBriefs()
+        returnBriefs.configure(ReturnBriefSettings())
         clearScriptExecutionHistory()
         clearNotificationDeliveryHistory()
         clearPendingUpdate()
@@ -474,11 +516,34 @@ extension AppDelegate {
         ]
     }
 
-    func hasBackupEncryptionPassphrase() -> Bool {
+    private func probeBackupEncryptionPassphrasePresence() -> Bool {
         var query = backupCryptoKeychainQuery()
         query[String(kSecReturnAttributes)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[String(kSecUseAuthenticationContext)] = context
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    func hasBackupEncryptionPassphrase() -> Bool {
+        if Thread.isMainThread {
+            return keychainBackupPassphrasePresence
+        }
+        return probeBackupEncryptionPassphrasePresence()
+    }
+
+    func refreshBackupEncryptionPassphrasePresence() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let present = self.probeBackupEncryptionPassphrasePresence()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.keychainBackupPassphrasePresence = present
+                self.keychainBackupPassphrasePresenceKnown = true
+                self.notifyModernUI()
+            }
+        }
     }
 
     func fetchBackupEncryptionPassphrase(allowInteraction: Bool = true) -> String? {
@@ -513,12 +578,16 @@ extension AppDelegate {
         query[String(kSecValueData)] = data
         if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
             backupCryptoPassphraseCache = trimmed
+            keychainBackupPassphrasePresence = true
+            keychainBackupPassphrasePresenceKnown = true
         }
     }
 
     func deleteBackupEncryptionPassphrase() {
         backupCryptoPassphraseCache = nil
         SecItemDelete(backupCryptoKeychainQuery() as CFDictionary)
+        keychainBackupPassphrasePresence = false
+        keychainBackupPassphrasePresenceKnown = true
     }
 
     func scheduleWebDAVAutoBackupIfNeeded() {
@@ -536,16 +605,22 @@ extension AppDelegate {
             let latestCfg = self.webDAVConfig()
             guard latestCfg.autoBackupEnabled, !latestCfg.serverURL.isEmpty else { return }
             // Avoid triggering a hidden Keychain UI prompt while the screen is locked.
-            if self.isScreenLocked() && self.webDAVPasswordCache == nil && self.hasWebDAVPassword() {
-                if self.fetchWebDAVPassword(allowInteraction: false) == nil {
+            if self.isScreenLocked() {
+                if self.webDAVPasswordCache == nil && self.hasWebDAVPassword() && self.fetchWebDAVPassword(allowInteraction: false) == nil {
                     AppLogger.shared.log(.system, "锁屏状态下暂缓 WebDAV 自动备份（钥匙串密码待桌面授权）", dedupWindow: 30)
+                    return
+                }
+                if latestCfg.encryptBackup && self.backupCryptoPassphraseCache == nil && self.fetchBackupEncryptionPassphrase(allowInteraction: false) == nil {
+                    AppLogger.shared.log(.system, "锁屏状态下暂缓 WebDAV 加密备份（加密口令待桌面授权）", dedupWindow: 30)
                     return
                 }
             }
             self.uploadBackupToWebDAV(config: latestCfg, passwordInput: "", passphraseInput: "") { result in
                 if case .failure(let err) = result {
+                    self.recordBriefEvent(.uploadFailed)
                     AppLogger.shared.log(.system, "WebDAV 自动备份失败：\(err.localizedDescription)")
                 } else {
+                    self.recordBriefEvent(.uploadSaved)
                     AppLogger.shared.log(.system, "WebDAV 自动备份完成")
                 }
             }
@@ -634,12 +709,21 @@ extension AppDelegate {
             let passphrase: String? = cfg.encryptBackup
                 ? fetchBackupEncryptionPassphrase(allowInteraction: !silent && !isScreenLocked())
                 : nil
+            if cfg.encryptBackup && passphrase == nil {
+                // Never silently downgrade an encrypted backup to plaintext on disk.
+                AppLogger.shared.log(.system, "跳过同步目录加密备份：未能读取加密口令（已阻止明文降级写入）", dedupWindow: 30)
+                if !silent {
+                    errorModal(t("ui_export_failed"), info: BackupCryptoError.emptyPassphrase.localizedDescription)
+                }
+                return
+            }
             let payload = try encodeBackupPayload(
-                encrypt: cfg.encryptBackup && passphrase != nil,
+                encrypt: cfg.encryptBackup,
                 passphrase: passphrase,
                 excludeSensitiveTokens: cfg.excludeSensitiveTokens
             )
             try payload.write(to: fileURL, options: .atomic)
+            if silent { recordBriefEvent(.backupSaved) }
             AppLogger.shared.log(.system, "同步目录备份完成：\(fileURL.lastPathComponent)")
             if !silent {
                 modernUI?.showStatusToast(
@@ -650,6 +734,7 @@ extension AppDelegate {
                 )
             }
         } catch {
+            if silent { recordBriefEvent(.backupFailed) }
             AppLogger.shared.log(.system, "同步目录备份失败：\(error.localizedDescription)")
             if !silent {
                 errorModal(t("ui_export_failed"), info: error.localizedDescription)
@@ -722,17 +807,37 @@ extension AppDelegate {
         ]
     }
 
-    func hasWebDAVPassword() -> Bool {
+    private func probeWebDAVPasswordPresence() -> Bool {
         var query = webDAVKeychainQuery()
         query[String(kSecReturnAttributes)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[String(kSecUseAuthenticationContext)] = context
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
-    func fetchWebDAVPassword(allowInteraction: Bool = true) -> String? {
-        if let cached = webDAVPasswordCache {
-            return cached
+    func hasWebDAVPassword() -> Bool {
+        if Thread.isMainThread {
+            return keychainWebDAVPasswordPresence
         }
+        return probeWebDAVPasswordPresence()
+    }
+
+    func refreshWebDAVPasswordPresence() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let present = self.probeWebDAVPasswordPresence()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.keychainWebDAVPasswordPresence = present
+                self.keychainWebDAVPasswordPresenceKnown = true
+                self.notifyModernUI()
+            }
+        }
+    }
+
+    func readWebDAVPasswordFromKeychain(allowInteraction: Bool) -> (status: OSStatus, value: String?) {
         var query = webDAVKeychainQuery()
         query[String(kSecReturnData)] = kCFBooleanTrue!
         query[String(kSecMatchLimit)] = kSecMatchLimitOne
@@ -745,9 +850,24 @@ extension AppDelegate {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data,
               let value = String(data: data, encoding: .utf8) else {
-            return nil
+            return (status, nil)
         }
-        webDAVPasswordCache = value
+        return (status, value)
+    }
+
+    func fetchWebDAVPassword(allowInteraction: Bool = true) -> String? {
+        if Thread.isMainThread, let cached = webDAVPasswordCache {
+            return cached
+        }
+        let result = readWebDAVPasswordFromKeychain(allowInteraction: allowInteraction)
+        guard let value = result.value else { return nil }
+        if Thread.isMainThread {
+            webDAVPasswordCache = value
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.webDAVPasswordCache = value
+            }
+        }
         return value
     }
 
@@ -760,12 +880,17 @@ extension AppDelegate {
         query[String(kSecValueData)] = data
         if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
             webDAVPasswordCache = password
+            keychainWebDAVPasswordPresence = true
+            keychainWebDAVPasswordPresenceKnown = true
+            keychainSilentAuthorizationNeedsReview = false
         }
     }
 
     func deleteWebDAVPassword() {
         webDAVPasswordCache = nil
         SecItemDelete(webDAVKeychainQuery() as CFDictionary)
+        keychainWebDAVPasswordPresence = false
+        keychainWebDAVPasswordPresenceKnown = true
     }
 
     func webDAVConfig() -> WebDAVConfig {
@@ -847,7 +972,7 @@ extension AppDelegate {
             guard let self = self else { return }
             switch result {
             case .success:
-                var updated = clean
+                var updated = self.webDAVConfig()
                 updated.lastSyncAt = Date()
                 updated.lastSyncSummary = t("ui_webdav_upload_ok")
                 self.saveWebDAVConfig(updated)

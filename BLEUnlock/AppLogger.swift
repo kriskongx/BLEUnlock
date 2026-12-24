@@ -145,6 +145,13 @@ struct CustomScriptItem: Codable, Identifiable, Equatable {
     var displayName: String {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath).lastPathComponent
     }
+
+    var displayLabel: String {
+        let trimmedArgs = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedArgs.isEmpty else { return displayName }
+        let clipped = trimmedArgs.count > 36 ? String(trimmedArgs.prefix(36)) + "…" : trimmedArgs
+        return "\(displayName) (\(clipped))"
+    }
 }
 
 enum AppLogCategory: String, CaseIterable, Identifiable {
@@ -228,10 +235,10 @@ final class AppLogger {
     }
 
     private func appendLineToDisk(_ entry: AppLogEntry) {
-        let formatted = "\(Self.fileDateFormatter.string(from: entry.date)) [\(entry.category.rawValue)] \(entry.message.replacingOccurrences(of: "\n", with: " "))\n"
         ioQueue.async { [weak self] in
-            guard let self = self, let url = self.logFileURL(),
-                  let data = formatted.data(using: .utf8) else { return }
+            guard let self = self, let url = self.logFileURL() else { return }
+            let formatted = "\(Self.fileDateFormatter.string(from: entry.date)) [\(entry.category.rawValue)] \(entry.message.replacingOccurrences(of: "\n", with: " "))\n"
+            guard let data = formatted.data(using: .utf8) else { return }
             let fm = FileManager.default
             if let attrs = try? fm.attributesOfItem(atPath: url.path),
                let size = attrs[.size] as? UInt64,
@@ -243,9 +250,9 @@ final class AppLogger {
             if !fm.fileExists(atPath: url.path) {
                 try? data.write(to: url, options: .atomic)
             } else if let handle = try? FileHandle(forWritingTo: url) {
-                defer { handle.closeFile() }
-                handle.seekToEndOfFile()
-                handle.write(data)
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
             }
         }
     }
@@ -264,9 +271,8 @@ final class AppLogger {
         if entries.count > maxEntries {
             entries.removeFirst(entries.count - maxEntries)
         }
-        lock.unlock()
-
         appendLineToDisk(entry)
+        lock.unlock()
 
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didAppendNotification, object: nil)
