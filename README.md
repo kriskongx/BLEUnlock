@@ -23,6 +23,7 @@
 - **UUID Rotation & Clamshell Guards**: Tracks privacy-rotating Apple BLE UUIDs via resolved MAC addresses, skips auto-unlock when a MacBook lid is closed with no external display, and trips a password circuit breaker after repeated failures.
 
 ### Smart Anti-False-Lock & Context Profiles
+- **Lock confirmation** checks the macOS session before running lock actions. If a direct lock is still unconfirmed after 2 seconds and its conditions still hold, BLEUnlock retries once. It alerts you and records an unconfirmed attempt after 4 seconds. Screen saver mode waits up to 10 seconds without forcing a lock.
 - **Layered Lock Guards**: Defer locking during active keyboard/mouse use (configurable grace window + live countdown abort), presentations/fullscreen video (with process whitelist), active microphone/camera calls, trusted Wi-Fi networks, trusted Bluetooth headphones/USB audio devices, protected apps (`Frontmost` / `Running`), and custom active schedules.
 - **Pre-Lock Countdown & False-Lock Advisor**: Cancel an imminent lock via mouse/keyboard or HUD button with optional snooze; if repeated false-lock signs occur, BLEUnlock surfaces a gentle one-click threshold relaxation tip.
 - **Context Profiles**: Auto-switch thresholds, away delay, unlock mode, pause state, and on-enter scripts by Wi-Fi SSID, external display, connected audio device/dock, power state (AC/Battery), or time window.
@@ -77,6 +78,25 @@ cd BLEUnlock
 ## Quick Start & Permissions
 
 On first launch, the **3-Step Onboarding Wizard** guides you through permissions, device selection, and unlock setup.
+
+### Signal learning and simulation
+
+1. After adding a monitored device, open **Settings → Proximity → Signal Chart**, choose a device and time range, and click **Simulate**.
+2. Adjust thresholds or the lock delay to compare approach, departure, signal loss, and estimated deferrals on the same recorded signals. Replay never locks or unlocks the Mac or runs scripts.
+3. Local learning is enabled by default. It keeps separate samples for each device, profile, and RSSI offset. Suggestions need at least 12 desk and 4 away samples with enough separation. You can pause all learning or reset the selected group. Configuration backups exclude these samples.
+4. Previewing a suggestion changes only the draft. Confirming it updates the shared thresholds and delay for all monitored devices in the active profile or global settings. You can undo the last change while the configuration remains unchanged.
+
+### Return Brief
+
+Right-click the BLEUnlock menu bar icon and choose **Return Brief** for the past seven days of timelines. Open **Preferences → General → Activity, Logs & Integration → Return Brief → Manage** to preview a normal or alert card, change the minimum time away, or show alerts only.
+
+- Briefs are enabled by default. Recording starts when monitored devices meet the departure or signal-loss rule. A brief appears only after macOS confirms an unlock. Waking the display alone has no effect. If the screen was already locked at departure, the timeline says so.
+- By default, normal cards appear after at least 5 minutes away and close after 8 seconds. Shorter completed sessions remain in history. Unconfirmed locks, unusual unlocks, disconnected power and failed scripts or automatic backups bypass the time threshold and require acknowledgement.
+- When a non-BLE unlock triggers an alert while devices are away, the card waits for a device to return. A failed lock with no subsequent unlock is recorded in history only.
+- Choose whether to show security, power, backups, scripts, media and daily totals on the card. The timeline covers events observed by BLEUnlock. Time away is estimated from BLE readings and split at local midnight for daily totals.
+- History stays on this Mac for up to 7 days, with limits of 512 sessions and 128 events per session. Briefs omit device names, script contents, output and file paths. Configuration backups include only the preferences. **Clear briefs** leaves Recent Activity intact.
+
+### Permissions
 
 | Permission | Required For | Notes |
 | --- | --- | --- |

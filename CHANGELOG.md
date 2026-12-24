@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.20.0] - 2026-12-24
+
+### Added
+
+- **Return Brief & 7-Day Away Timeline**: Show a non-focus-stealing Return Brief card after confirmed unlocks (configurable `0–60 min` absence threshold, `3–30s` auto-dismiss countdown, alerts-only mode, and per-module content switches) paired with a 7-day timeline center featuring overnight day-change dividers, rounded durations, clear midnight-split daily totals, and privacy-first local storage (no device names, paths, or script contents persisted).
+- **Local Signal Learning & Historical Replay Simulation**: Simulate candidate unlock/lock RSSI thresholds and lock delays against frozen live RSSI traces and recorded lock-guard states directly from the Signal Chart (with one-click apply and undo), backed by on-device per-device/profile/offset signal learning.
+- **Confirmed Screen Lock Pipeline**: Verify macOS session lock confirmation across direct lock and screensaver modes before firing away scripts, notifications, media pause, or audio mute, retrying once after 2 seconds when conditions still hold and surfacing unconfirmed-lock alerts after timeout.
+- **Same-Path Multi-Scenario Scripts & Success Push Toggle**: Allow adding or duplicating multiple entries for the same script path with different arguments, isolate per-script status badges by `scriptId`, display argument-aware labels across Shortcuts/URL Scheme/profiles/logs, and add an independent **Notify on success** push toggle alongside failure alerts.
+- **Recent Devices List & Same-Name Apple Model Recognition**: Keep recently removed devices one click away in the popover and right-click menu, resolve hardware models and distinct MAC addresses accurately when multiple same-name Apple devices (e.g. two iPhones) are nearby, and persist resolved models across restarts.
+
+### Fixed
+
+- **Core Stability, Memory Safety & Startup Ordering**: Fix Login Item Launcher bundle path resolution, CoreFoundation Get-Rule over-releases (`IOPSGetProvidingPowerSourceType`, `kAXTrustedCheckOptionPrompt`), SQLite handle/NULL guards, thread-safe `AppLogger` I/O, non-blocking `DispatchSource` script pipe capture, serialized startup initialization, BLE preference restoration before monitoring starts, and `manualLock` state transitions.
+- **BLE Engine, Unlock & Automation State Machines**: Eliminate `BLEDelegate` retain cycles and O(N) per-packet SQLite lookups, re-arm signal timers and evidence after wake/Bluetooth reset, add `keystrokeGeneration` cancellation and Unicode scalar handling to password typing, cancel pending media resume on re-lock, restore base unlock-mode snapshots and non-Wi-Fi profile suppression, enforce quiet hours on script/intruder pushes, and make Shortcuts backup/script/profile intents async-accurate and switch-aware.
+- **Updater, WebDAV, Backup & Notification Security**: Restrict in-app update downloads to GitHub release hosts, verify downloaded bundles with `codesign --verify --deep --strict`, reject unsigned/ad-hoc updates without SHA-256 checksums, prevent updater subprocess pipe deadlocks, remove destructive WebDAV `DELETE` on HTTP 500, harden redirect handling, preserve local secrets on sanitized backup imports, prevent silent plaintext fallback on encrypted local backups, fix DingTalk HMAC query percent-encoding, detect provider 2xx JSON API errors across all push channels, and redact `.webhook`/`.ntfy` endpoints in sanitized backups.
+- **UI Lifecycle Hygiene**: Stop idle Bluetooth scanning when windows close, tear down RSSI chart scroll monitors/timers and diagnostic log timers cleanly on window close/dealloc, replace unretained HUD `NSHostingController` wrappers with `NSHostingView`, and fix environment variable round-tripping and notification template live edits.
+
+### Changed
+
+- **Performance & Verification**: Use amortized ring-head compaction in `RSSIHistoryStore`, move ambient lock-blocker probing off the main thread during passive sampling, and expand verification to 437 automated tests (81 proximity + 356 feature/tuning/return-brief checks) plus 882 synchronized English & Simplified Chinese localization keys with zero compiler warnings.
+
 ## [1.19.0] - 2026-12-18
 
 ### Added
@@ -104,6 +125,7 @@ Based on the upstream [Skyearn/BLEUnlock v1.14.6 release].
 - In-app update checks and release links now point to `kriskongx/BLEUnlock`.
 - Local version detection ignores Git tags that do not represent versions.
 
+[1.20.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.20.0
 [1.19.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.19.0
 [1.18.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.18.0
 [1.17.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.17.0
