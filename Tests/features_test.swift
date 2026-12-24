@@ -55,6 +55,13 @@ struct FeatureTests {
         phoneB.model = "iPhone19,3"
         expect(phoneB.displayModelSubtitle() == "iPhone 18 Pro Max", "Second iPhone should show iPhone 18 Pro Max")
 
+        // Model should still resolve if 0x2A24 ModelName arrives without 0x2A29 ManufacturerName
+        let phoneModelOnly = Device(uuid: UUID())
+        phoneModelOnly.blName = "Mr.Kong Iphone"
+        phoneModelOnly.model = "iPhone19,3"
+        expect(phoneModelOnly.displayModelSubtitle() == "iPhone 18 Pro Max",
+               "Known Apple model ID should resolve even when manufacture is nil")
+
         let watchToken = Device(uuid: UUID())
         watchToken.blName = "83616DEN"
         watchToken.manufacture = "Apple Inc."
@@ -62,7 +69,7 @@ struct FeatureTests {
         expect(watchToken.displayPrimaryTitle() == "Apple Watch Series 7",
                "Temporary broadcast token should fall back to friendly model name, got \(watchToken.displayPrimaryTitle())")
 
-        // 4. RSSI calibration offset clamping
+        // 4. RSSI calibration offset clamping & GATT/MAC disambiguation for same-name iPhones
         let ble = BLE()
         let testUUID = UUID()
         ble.rssiOffsetProvider = { uuid in uuid == testUUID ? 10 : 0 }
@@ -71,6 +78,30 @@ struct FeatureTests {
         ble.rssiOffsetProvider = { _ in -20 }
         expect(ble.calibratedRSSI(-115, for: testUUID) == -126, "Calibrated RSSI should clamp at -126 dBm")
         expect(ble.calibratedRSSI(0, for: testUUID) == 0, "Invalid RSSI 0 must remain unchanged")
+
+        let monitoredPhone = Device(uuid: UUID())
+        monitoredPhone.blName = "Mr.Kong Iphone"
+        monitoredPhone.manufacture = "Apple Inc."
+        monitoredPhone.isVisible = true
+        ble.monitoredUUIDs = [monitoredPhone.uuid]
+        ble.devices[monitoredPhone.uuid] = monitoredPhone
+        expect(ble.shouldGATTConnectForInfo(monitoredPhone),
+               "Monitored iPhone with manufacture but missing model must still probe GATT 0x180A")
+        monitoredPhone.model = "iPhone19,3"
+        expect(!ble.shouldGATTConnectForInfo(monitoredPhone),
+               "Monitored iPhone with resolved model should stop GATT probing")
+
+        let pairedCandidates = ["F8:C3:CC:E0:77:3D", "44:63:B6:9D:A4:9C"]
+        expect(ble.resolveUniquePairedMAC(for: monitoredPhone, candidates: pairedCandidates) == nil,
+               "Ambiguous same-name paired MACs must not guess when multiple candidates remain")
+        let otherPhone = Device(uuid: UUID())
+        otherPhone.blName = "Mr.Kong Iphone"
+        otherPhone.macAddr = "f8-c3-cc-e0-77-3d"
+        otherPhone.model = "iPhone14,2"
+        otherPhone.isVisible = true
+        ble.devices[otherPhone.uuid] = otherPhone
+        expect(ble.resolveUniquePairedMAC(for: monitoredPhone, candidates: pairedCandidates) == "44:63:B6:9D:A4:9C",
+               "Same-name iPhone should resolve the sole remaining unclaimed paired MAC")
 
         // 5. DeviceRole permissions
         expect(DeviceRole.both.allowsUnlock && DeviceRole.both.allowsLock, "both role must allow unlock and lock")
@@ -474,6 +505,13 @@ struct FeatureTests {
             topQuickActionsData: nil, deviceAliases: [:], deviceRSSIOffsets: [:], deviceRoles: [:], shortcutsData: [:]
         )
         var cfgB = cfgA
+        var briefBackup = cfgA
+        briefBackup.returnBriefSettings = ReturnBriefSettings(minimumMinutes: 15, alertsOnly: true)
+        let importedBrief = try! JSONDecoder().decode(BLEUnlockBackupConfig.self, from: JSONEncoder().encode(briefBackup))
+        expect(importedBrief.returnBriefSettings == briefBackup.returnBriefSettings, "Back up return brief preferences")
+        expect(BackupDiffBuilder.diff(current: cfgA, incoming: importedBrief).count == 2 &&
+               BackupDiffBuilder.diff(current: importedBrief, incoming: cfgA).isEmpty,
+               "Show brief settings changes and leave them alone for older backups")
         cfgB.unlockRSSI = -45
         cfgB.wakeWithoutUnlocking = true
         cfgB.triggerWatchUnlock = true
@@ -628,7 +666,9 @@ struct FeatureTests {
         expect(pkg?.downloadURL?.lastPathComponent == "BLEUnlock-v1.18.0.dmg", "Package should pick .dmg download URL")
         expect(pkg?.sha256URL?.lastPathComponent == "BLEUnlock-v1.18.0.dmg.sha256", "Package should match corresponding .dmg.sha256 asset")
 
-        expect(AppUpdateInstaller.isAllowedDownloadURL(URL(string: "https://github.com/a/b.dmg")!), "HTTPS download URL must be allowed")
+        expect(AppUpdateInstaller.isAllowedDownloadURL(URL(string: "https://github.com/a/b.dmg")!), "HTTPS GitHub download URL must be allowed")
+        expect(AppUpdateInstaller.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/a/b.dmg")!), "HTTPS GitHub release CDN download URL must be allowed")
+        expect(!AppUpdateInstaller.isAllowedDownloadURL(URL(string: "https://evil.example.com/a.dmg")!), "Arbitrary non-GitHub HTTPS host must be rejected")
         expect(!AppUpdateInstaller.isAllowedDownloadURL(URL(string: "http://github.com/a/b.dmg")!), "HTTP download URL must be rejected")
         expect(!AppUpdateInstaller.isAllowedDownloadURL(URL(string: "file:///tmp/a.dmg")!), "file:// URL must be rejected")
 
@@ -897,6 +937,90 @@ struct FeatureTests {
         expect(IntruderAlertPolicy.shouldTrigger(hasMonitoredDevices: true, autoUnlockEnabled: true, unlockMode: .adaptive, deviceNearby: true, onlyWhenAway: false),
                "When onlyWhenAway is disabled and auto-unlock is active, manual unlock nearby should alert")
 
+        // 41. Notification provider API error detection, DingTalk strict sign encoding, and full channel redaction
+        expect(EventNotificationClient.providerAPIError(for: .dingtalk, data: Data(#"{"errcode":310000,"errmsg":"sign not match"}"#.utf8)) != nil,
+               "DingTalk non-zero errcode on HTTP 200 must be detected as an error")
+        expect(EventNotificationClient.providerAPIError(for: .wecom, data: Data(#"{"errcode":0,"errmsg":"ok"}"#.utf8)) == nil,
+               "WeCom errcode=0 must be treated as success")
+        expect(EventNotificationClient.providerAPIError(for: .feishu, data: Data(#"{"StatusCode":19021,"StatusMessage":"sign match fail"}"#.utf8)) != nil,
+               "Feishu non-zero StatusCode must be detected as an error")
+        expect(EventNotificationClient.providerAPIError(for: .pushdeer, data: Data(#"{"code":80403,"error":"invalid key"}"#.utf8)) != nil,
+               "PushDeer non-zero code must be detected as an error")
+        expect(EventNotificationClient.providerAPIError(for: .bark, data: Data(#"{"code":400,"message":"device key empty"}"#.utf8)) != nil,
+               "Bark non-200 code must be detected as an error")
+        expect(EventNotificationClient.providerAPIError(for: .telegram, data: Data(#"{"ok":false,"description":"Unauthorized"}"#.utf8)) != nil,
+               "Telegram ok=false must be detected as an error")
+
+        let dingChannel = EventNotificationChannel(
+            name: "Ding",
+            provider: .dingtalk,
+            endpointURL: "https://oapi.dingtalk.com/robot/send?access_token=tok123",
+            tokenOrKey: "SECtestsecretkey1234567890"
+        )
+        let dingTestPayload = EventNotificationPayload(
+            event: "locked_away",
+            title: "Locked",
+            body: "Mac locked",
+            deviceName: "iPhone",
+            deviceID: "ID",
+            rssi: -82,
+            hostName: "Mac",
+            timestampISO8601: "2026-12-23T00:00:00Z"
+        )
+        if case .success(let dingReq) = EventNotificationClient.buildRequest(for: dingChannel, payload: dingTestPayload),
+           let rawQuery = dingReq.url?.query {
+            expect(rawQuery.contains("timestamp=") && rawQuery.contains("sign="),
+                   "Signed DingTalk request must append timestamp and sign query params")
+            expect(!rawQuery.contains("+"),
+                   "DingTalk sign query param must percent-encode '+' instead of leaving raw '+'")
+        } else {
+            expect(false, "Signed DingTalk request build failed")
+        }
+
+        let redactWebhookCh = EventNotificationChannel(
+            name: "Hook",
+            provider: .webhook,
+            endpointURL: "https://hooks.example.com/secret-path?api_key=abc123",
+            tokenOrKey: "Bearer my-secret-token"
+        )
+        let redactedWebhook = redactWebhookCh.redactedForBackup()
+        expect(redactedWebhook.tokenOrKey.isEmpty && !redactedWebhook.endpointURL.contains("secret-path") && !redactedWebhook.endpointURL.contains("abc123"),
+               "Webhook backup redaction must strip token, path, and query secrets")
+
+        let redactNtfyCh = EventNotificationChannel(
+            name: "Ntfy",
+            provider: .ntfy,
+            endpointURL: "https://ntfy.sh/my-private-topic-999",
+            tokenOrKey: "tk_secret"
+        )
+        let redactedNtfy = redactNtfyCh.redactedForBackup()
+        expect(redactedNtfy.tokenOrKey.isEmpty && !redactedNtfy.endpointURL.contains("my-private-topic-999"),
+               "ntfy backup redaction must strip token and private topic path")
+
+        // 42. BackupCrypto decrypt rejects malformed salt / MAC lengths
+        let badSaltEnvelope = Data(#"{"bleunlockEncryptedBackup":true,"version":1,"salt":"AAAA","iv":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AAAA","mac":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#.utf8)
+        do {
+            _ = try BackupCrypto.decrypt(badSaltEnvelope, passphrase: "pass")
+            expect(false, "BackupCrypto.decrypt must reject non-16-byte salt")
+        } catch BackupCryptoError.invalidEnvelope {
+            expect(true, "BackupCrypto.decrypt rejected short salt with .invalidEnvelope")
+        } catch {
+            expect(false, "BackupCrypto.decrypt threw unexpected error for short salt: \(error)")
+        }
+        let badMacEnvelope = Data(#"{"bleunlockEncryptedBackup":true,"version":1,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AAAA","mac":"AAAA"}"#.utf8)
+        do {
+            _ = try BackupCrypto.decrypt(badMacEnvelope, passphrase: "pass")
+            expect(false, "BackupCrypto.decrypt must reject non-32-byte MAC")
+        } catch BackupCryptoError.invalidEnvelope {
+            expect(true, "BackupCrypto.decrypt rejected short MAC with .invalidEnvelope")
+        } catch {
+            expect(false, "BackupCrypto.decrypt threw unexpected error for short MAC: \(error)")
+        }
+
+        checkScreenLocks()
+        checkSignalLearning()
+        checkSignalReplay()
+        checkReturnBriefs(ble: ble)
         print("Passed \(checks) feature, naming, hotkey, crypto, notification, profile, semver, updater, and calibration checks")
     }
 }
