@@ -593,6 +593,9 @@ extension AppDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
                 self?.evaluateActiveWiFiProfile(showToast: true)
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+                self?.checkScheduledWeeklyReportIfDue()
+            }
         })
     }
     

@@ -276,6 +276,17 @@ enum BackupDiffBuilder {
                     "\(previous.dismissSeconds)s", "\(next.dismissSeconds)s")
         }
 
+        if let incomingWeekly = incoming.weeklyReportConfig {
+            let cat = loc("ui_weekly_title", "Weekly Report")
+            let prev = current.weeklyReportConfig ?? .defaultConfig
+            compare(cat, loc("ui_weekly_sched_enable", "Scheduled Weekly Push"),
+                    prev.enabled ? onText : offText,
+                    incomingWeekly.enabled ? onText : offText)
+            compare(cat, loc("ui_weekly_ai_enable", "AI Analysis"),
+                    prev.ai.enabled ? "\(onText) (\(prev.ai.model))" : offText,
+                    incomingWeekly.ai.enabled ? "\(onText) (\(incomingWeekly.ai.model))" : offText)
+        }
+
         compare(catProx, loc("unlock_rssi", "Unlock RSSI"), rssiLabel(current.unlockRSSI), rssiLabel(incoming.unlockRSSI))
         compare(catProx, loc("lock_rssi", "Lock RSSI"), rssiLabel(current.lockRSSI), rssiLabel(incoming.lockRSSI))
         compare(catProx, loc("lock_delay", "Lock Delay"), "\(current.lockDelay)s", "\(incoming.lockDelay)s")

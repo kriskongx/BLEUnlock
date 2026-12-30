@@ -72,6 +72,7 @@ extension AppDelegate {
             antiTamperRelockOnIntruder: isAntiTamperRelockOnIntruderEnabled(),
             powerUnplugAlertEnabled: isPowerUnplugAlertEnabled(),
             returnBriefSettings: returnBriefs.settings,
+            weeklyReportConfig: excludeSensitiveTokens ? weeklyReportConfig().redactedForBackup() : weeklyReportConfig(),
             externalStatusExportEnabled: isExternalStatusExportEnabled(),
             sanitizedSensitiveTokens: excludeSensitiveTokens,
             defaultPausePreset: defaultPausePreset().rawValue,
@@ -219,6 +220,15 @@ extension AppDelegate {
         if let options = cfg.returnBriefSettings {
             configureReturnBriefs(options)
         }
+        if var weekly = cfg.weeklyReportConfig {
+            if isSanitizedImport && weekly.ai.apiKey.isEmpty {
+                let existingKey = weeklyReportConfig().ai.apiKey
+                if !existingKey.isEmpty {
+                    weekly.ai.apiKey = existingKey
+                }
+            }
+            saveWeeklyReportConfig(weekly)
+        }
         if let extStatus = cfg.externalStatusExportEnabled {
             setExternalStatusExportEnabled(extStatus)
         }
@@ -324,6 +334,11 @@ extension AppDelegate {
         autoLockPausedByWiFiProfile = false
         wifiProfileTimer?.invalidate()
         wifiProfileTimer = nil
+        stopWeeklyReportScheduler()
+        weeklyReportConfigCache = nil
+        weeklyReportHistoryCache = nil
+        weeklyReportScheduledRunInFlight = false
+        localSyncLastBackupCache = nil
         quickActionsCache = nil
         notificationLastStatuses.removeAll()
         scriptLastTriggerUptime.removeAll()
@@ -649,10 +664,36 @@ extension AppDelegate {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             prefs.removeObject(forKey: localSyncBackupFolderPathKey)
+            prefs.removeObject(forKey: localSyncLastBackupAtKey)
         } else {
+            let previous = localSyncBackupFolderPath()
             prefs.set(trimmed, forKey: localSyncBackupFolderPathKey)
+            if previous != trimmed {
+                prefs.removeObject(forKey: localSyncLastBackupAtKey)
+            }
         }
+        localSyncLastBackupCache = nil
         notifyModernUI()
+    }
+
+    func localSyncLastBackupDate() -> Date? {
+        let folderPath = localSyncBackupFolderPath()
+        guard !folderPath.isEmpty else { return nil }
+        if let cached = localSyncLastBackupCache, cached.path == folderPath {
+            return cached.date
+        }
+        let ts = prefs.double(forKey: localSyncLastBackupAtKey)
+        if ts > 0 {
+            let date = Date(timeIntervalSince1970: ts)
+            localSyncLastBackupCache = (folderPath, date)
+            return date
+        }
+        // Fallback once to existing backup file's modification date so pre-existing backups display immediately.
+        let fileURL = URL(fileURLWithPath: folderPath, isDirectory: true)
+            .appendingPathComponent("BLEUnlock-config.json")
+        let modDate = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
+        localSyncLastBackupCache = (folderPath, modDate)
+        return modDate
     }
 
     func isLocalSyncAutoBackupEnabled() -> Bool {
@@ -723,8 +764,12 @@ extension AppDelegate {
                 excludeSensitiveTokens: cfg.excludeSensitiveTokens
             )
             try payload.write(to: fileURL, options: .atomic)
+            let now = Date()
+            prefs.set(now.timeIntervalSince1970, forKey: localSyncLastBackupAtKey)
+            localSyncLastBackupCache = (folderPath, now)
             if silent { recordBriefEvent(.backupSaved) }
             AppLogger.shared.log(.system, "同步目录备份完成：\(fileURL.lastPathComponent)")
+            notifyModernUI()
             if !silent {
                 modernUI?.showStatusToast(
                     symbol: "icloud.and.arrow.up.fill",

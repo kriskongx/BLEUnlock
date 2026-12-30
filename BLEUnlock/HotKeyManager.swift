@@ -10,6 +10,12 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     case rescanDevices = "hotkey_rescan_devices"
     case openLogs = "hotkey_open_logs"
     case openActivityHistory = "hotkey_open_activity_history"
+    case openReturnBriefs = "hotkey_open_return_briefs"
+    case openWeeklyReport = "hotkey_open_weekly_report"
+    case openSignalChart = "hotkey_open_signal_chart"
+    case openCalibrationWizard = "hotkey_open_calibration"
+    case openProfilesManager = "hotkey_open_profiles"
+    case openBackupCenter = "hotkey_open_backup"
     case openScriptsManager = "hotkey_open_scripts"
     case openNotificationsManager = "hotkey_open_notifications"
 
@@ -27,6 +33,12 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
         case .openNotificationsManager: return 8
         case .togglePassiveMode: return 12
         case .rescanDevices: return 13
+        case .openReturnBriefs: return 14
+        case .openWeeklyReport: return 15
+        case .openSignalChart: return 16
+        case .openCalibrationWizard: return 17
+        case .openProfilesManager: return 18
+        case .openBackupCenter: return 19
         }
     }
 

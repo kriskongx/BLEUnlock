@@ -61,6 +61,7 @@ let adaptiveUnlockFallbackKey = "adaptiveUnlockFallback"
 let adaptiveWatchFallbackSecondsKey = "adaptiveWatchFallbackSeconds"
 let localSyncBackupFolderPathKey = "localSyncBackupFolderPath"
 let localSyncAutoBackupEnabledKey = "localSyncAutoBackupEnabled"
+let localSyncLastBackupAtKey = "localSyncLastBackupAt"
 let hasCompletedOnboardingKey = "hasCompletedOnboarding"
 let userActivityGraceSecondsKey = "userActivityGraceSeconds"
 let trustedAudioDevicesKey = "trustedAudioDevices"
@@ -71,6 +72,8 @@ let antiTamperRelockOnIntruderKey = "antiTamperRelockOnIntruder"
 let prePresetSnapshotKey = "prePresetSnapshot"
 let recentDevicesKey = "recentDevices"
 let recentDevicesMaxCount = 8
+let weeklyReportConfigKey = "weeklyReportConfig"
+let weeklyReportHistoryKey = "weeklyReportHistory"
 
 struct RecentDeviceRecord: Codable, Equatable {
     var uuid: UUID
@@ -283,6 +286,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var suppressedAutoProfileID: UUID? = nil
     var autoLockPausedByWiFiProfile = false
     var wifiProfileTimer: Timer? = nil
+    var weeklyReportConfigCache: WeeklyReportConfig? = nil
+    var weeklyReportHistoryCache: [WeeklyReportSnapshot]? = nil
+    var weeklyReportTimer: Timer? = nil
+    var weeklyReportScheduledRunInFlight = false
 
     static let notificationTimeFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -299,6 +306,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var suppressAutoBackupScheduling = false
     var webDAVPasswordCache: String? = nil
     var backupCryptoPassphraseCache: String? = nil
+    var localSyncLastBackupCache: (path: String, date: Date?)? = nil
     // Updated by the background Keychain probe. Keeping this as cached state is
     // important because SecItemCopyMatching can block the main thread while
     // SecurityAgent is waiting for an ACL decision.
@@ -674,6 +682,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             if let ui = modernUI {
                 ui.closePopover()
                 ui.toggleActivityHistoryWindow()
+            }
+        case .openReturnBriefs:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleReturnBriefsWindow()
+            }
+        case .openWeeklyReport:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleWeeklyReportWindow()
+            }
+        case .openSignalChart:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleSignalChartWindow()
+            }
+        case .openCalibrationWizard:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleCalibrationWizardWindow()
+            }
+        case .openProfilesManager:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleWiFiProfilesWindow()
+            }
+        case .openBackupCenter:
+            if let ui = modernUI {
+                ui.closePopover()
+                ui.toggleWebDAVBackupWindow()
             }
         case .openScriptsManager:
             if let ui = modernUI {
@@ -1978,6 +2016,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
         hotKeyManager.start()
         startPowerSourceMonitoringIfNeeded()
+        rescheduleWeeklyReportTimer()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) { [weak self] in
+            self?.checkScheduledWeeklyReportIfDue()
+        }
         exportExternalStatusIfNeeded(force: true)
         updateStatusBarAppearance()
         AppLogger.shared.log(.system, "BLEUnlock 启动完成（监控设备 \(ble.monitoredUUIDs.count) 台，解锁=\(ble.unlockRSSI) dBm，锁定=\(ble.lockRSSI) dBm，延迟=\(Int(ble.proximityTimeout))s）")
@@ -2002,6 +2044,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         webDAVAutoBackupWorkItem = nil
         wifiProfileTimer?.invalidate()
         wifiProfileTimer = nil
+        stopWeeklyReportScheduler()
         powerSourceMonitor?.stop()
         powerSourceMonitor = nil
         stopAllRunningScripts()

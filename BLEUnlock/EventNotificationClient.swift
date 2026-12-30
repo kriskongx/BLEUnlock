@@ -183,6 +183,29 @@ struct EventNotificationPayload: Equatable {
     let rssi: Int?
     let hostName: String
     let timestampISO8601: String
+    var htmlBody: String?
+
+    init(
+        event: String,
+        title: String,
+        body: String,
+        deviceName: String,
+        deviceID: String,
+        rssi: Int?,
+        hostName: String,
+        timestampISO8601: String,
+        htmlBody: String? = nil
+    ) {
+        self.event = event
+        self.title = title
+        self.body = body
+        self.deviceName = deviceName
+        self.deviceID = deviceID
+        self.rssi = rssi
+        self.hostName = hostName
+        self.timestampISO8601 = timestampISO8601
+        self.htmlBody = htmlBody
+    }
 }
 
 enum EventNotificationError: LocalizedError {
@@ -533,11 +556,13 @@ enum EventNotificationClient {
                 DispatchQueue.main.async { completion(.failure(err)) }
             case .success(let cfg):
                 let session = cfg.allowInsecureSSL ? insecureSession : strictSession
+                let html = payload.htmlBody ?? EmailHTMLRenderer.renderEventEmail(payload: payload)
                 SMTPNotificationClient.send(
                     config: cfg,
                     session: session,
                     subject: payload.title,
                     body: payload.body,
+                    htmlBody: html,
                     jpegAttachment: nil,
                     completion: completion
                 )
@@ -693,11 +718,23 @@ enum EventNotificationClient {
                     .components(separatedBy: .newlines)
                     .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
                     ?? "BLEUnlock Security Alert"
+                let alertPayload = EventNotificationPayload(
+                    event: "intruded",
+                    title: firstLine,
+                    body: caption,
+                    deviceName: "",
+                    deviceID: "",
+                    rssi: nil,
+                    hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
+                    timestampISO8601: ""
+                )
+                let html = EmailHTMLRenderer.renderEventEmail(payload: alertPayload, hasPhotoAttachment: true)
                 SMTPNotificationClient.send(
                     config: cfg,
                     session: session,
                     subject: firstLine,
                     body: caption,
+                    htmlBody: html,
                     jpegAttachment: jpegData,
                     completion: completion
                 )
@@ -950,6 +987,7 @@ enum SMTPNotificationClient {
         recipients: [String],
         subject: String,
         body: String,
+        htmlBody: String? = nil,
         jpegAttachment: Data?,
         date: Date = Date()
     ) -> Data {
@@ -958,6 +996,7 @@ enum SMTPNotificationClient {
         let toHeader = recipients.map { "<\($0)>" }.joined(separator: ", ")
         let encodedSubject = encodeRFC2047Header(subject)
         let bodyBase64 = wrapBase64(Data(body.utf8))
+        let htmlBase64 = htmlBody.flatMap { $0.isEmpty ? nil : wrapBase64(Data($0.utf8)) }
 
         var message = ""
         message += "From: BLEUnlock <\(from)>\r\n"
@@ -965,21 +1004,48 @@ enum SMTPNotificationClient {
         message += "Subject: \(encodedSubject)\r\n"
         message += "Date: \(dateHeader)\r\n"
         message += "Message-ID: \(msgID)\r\n"
+        message += "X-Entity-Ref-ID: \(UUID().uuidString.lowercased())\r\n"
         message += "MIME-Version: 1.0\r\n"
 
         if let jpeg = jpegAttachment, !jpeg.isEmpty {
-            let boundary = "BLEUnlock-MIME-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-            message += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n\r\n"
-            message += "--\(boundary)\r\n"
-            message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
-            message += "Content-Transfer-Encoding: base64\r\n\r\n"
-            message += bodyBase64 + "\r\n\r\n"
-            message += "--\(boundary)\r\n"
+            let mixedBoundary = "BLEUnlock-MIX-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            message += "Content-Type: multipart/mixed; boundary=\"\(mixedBoundary)\"\r\n\r\n"
+            message += "--\(mixedBoundary)\r\n"
+            if let htmlB64 = htmlBase64 {
+                let altBoundary = "BLEUnlock-ALT-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+                message += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n\r\n"
+                message += "--\(altBoundary)\r\n"
+                message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
+                message += "Content-Transfer-Encoding: base64\r\n\r\n"
+                message += bodyBase64 + "\r\n\r\n"
+                message += "--\(altBoundary)\r\n"
+                message += "Content-Type: text/html; charset=\"UTF-8\"\r\n"
+                message += "Content-Transfer-Encoding: base64\r\n\r\n"
+                message += htmlB64 + "\r\n\r\n"
+                message += "--\(altBoundary)--\r\n\r\n"
+            } else {
+                message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
+                message += "Content-Transfer-Encoding: base64\r\n\r\n"
+                message += bodyBase64 + "\r\n\r\n"
+            }
+            message += "--\(mixedBoundary)\r\n"
             message += "Content-Type: image/jpeg; name=\"intruder.jpg\"\r\n"
             message += "Content-Disposition: attachment; filename=\"intruder.jpg\"\r\n"
             message += "Content-Transfer-Encoding: base64\r\n\r\n"
             message += wrapBase64(jpeg) + "\r\n\r\n"
-            message += "--\(boundary)--\r\n"
+            message += "--\(mixedBoundary)--\r\n"
+        } else if let htmlB64 = htmlBase64 {
+            let altBoundary = "BLEUnlock-ALT-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            message += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n\r\n"
+            message += "--\(altBoundary)\r\n"
+            message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
+            message += "Content-Transfer-Encoding: base64\r\n\r\n"
+            message += bodyBase64 + "\r\n\r\n"
+            message += "--\(altBoundary)\r\n"
+            message += "Content-Type: text/html; charset=\"UTF-8\"\r\n"
+            message += "Content-Transfer-Encoding: base64\r\n\r\n"
+            message += htmlB64 + "\r\n\r\n"
+            message += "--\(altBoundary)--\r\n"
         } else {
             message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
             message += "Content-Transfer-Encoding: base64\r\n\r\n"
@@ -1042,6 +1108,7 @@ enum SMTPNotificationClient {
         session: URLSession,
         subject: String,
         body: String,
+        htmlBody: String? = nil,
         jpegAttachment: Data?,
         completion: @escaping (Result<Int, EventNotificationError>) -> Void
     ) {
@@ -1050,6 +1117,7 @@ enum SMTPNotificationClient {
             recipients: config.recipients,
             subject: subject,
             body: body,
+            htmlBody: htmlBody,
             jpegAttachment: jpegAttachment
         )
         let runner = SMTPSessionRunner(
@@ -1311,6 +1379,133 @@ enum SMTPNotificationClient {
                 }
             }
         }
+    }
+}
+
+// MARK: - Styled HTML Email Renderer
+
+enum EmailHTMLRenderer {
+    static func escapeHTML(_ text: String) -> String {
+        var s = text
+        s = s.replacingOccurrences(of: "&", with: "&amp;")
+        s = s.replacingOccurrences(of: "<", with: "&lt;")
+        s = s.replacingOccurrences(of: ">", with: "&gt;")
+        s = s.replacingOccurrences(of: "\"", with: "&quot;")
+        s = s.replacingOccurrences(of: "'", with: "&#39;")
+        return s
+    }
+
+    /// Converts inline `**bold**` and `` `code` `` spans to safe HTML after escaping.
+    static func renderInlineMarkdown(_ raw: String) -> String {
+        var html = escapeHTML(raw)
+        if let boldRegex = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#) {
+            let range = NSRange(html.startIndex..., in: html)
+            html = boldRegex.stringByReplacingMatches(
+                in: html,
+                range: range,
+                withTemplate: "<strong style=\"color:#111827;font-weight:600;\">$1</strong>"
+            )
+        }
+        if let codeRegex = try? NSRegularExpression(pattern: #"`([^`]+)`"#) {
+            let range = NSRange(html.startIndex..., in: html)
+            html = codeRegex.stringByReplacingMatches(
+                in: html,
+                range: range,
+                withTemplate: "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#eef2ff;color:#3730a3;padding:1px 5px;border-radius:4px;\">$1</code>"
+            )
+        }
+        return html
+    }
+
+    static func renderEventEmail(payload: EventNotificationPayload, hasPhotoAttachment: Bool = false) -> String {
+        let accent: (bg: String, border: String, badgeBg: String, badgeText: String, dot: String) = {
+            switch payload.event {
+            case "intruded", "power_unplugged", "script_failed":
+                return ("#fff7ed", "#fdba74", "#ffedd5", "#c2410c", "#ea580c")
+            case "unlocked", "script_succeeded", "test":
+                return ("#f0fdf4", "#86efac", "#dcfce7", "#15803d", "#16a34a")
+            default:
+                return ("#eff6ff", "#93c5fd", "#dbeafe", "#1d4ed8", "#2563eb")
+            }
+        }()
+
+        let rawLines = payload.body
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var rowsHTML = ""
+        for line in rawLines {
+            let pair: (String, String)? = {
+                for sep in ["：", ": "] {
+                    if let r = line.range(of: sep) {
+                        let k = String(line[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                        let v = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                        if !k.isEmpty && k.count <= 18 && !v.isEmpty {
+                            return (k, v)
+                        }
+                    }
+                }
+                return nil
+            }()
+
+            if let (k, v) = pair {
+                rowsHTML += """
+                <tr>
+                  <td style="padding:9px 12px;font-size:13px;color:#6b7280;width:110px;vertical-align:top;border-bottom:1px solid #f3f4f6;">\(escapeHTML(k))</td>
+                  <td style="padding:9px 12px;font-size:13px;color:#111827;font-weight:500;vertical-align:top;border-bottom:1px solid #f3f4f6;word-break:break-word;">\(escapeHTML(v))</td>
+                </tr>
+                """
+            } else {
+                rowsHTML += """
+                <tr>
+                  <td colspan="2" style="padding:9px 12px;font-size:13px;color:#1f2937;line-height:1.6;border-bottom:1px solid #f3f4f6;word-break:break-word;">\(escapeHTML(line))</td>
+                </tr>
+                """
+            }
+        }
+
+        let attachmentBanner: String
+        if hasPhotoAttachment {
+            attachmentBanner = """
+            <div style="margin-top:14px;padding:10px 12px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;font-size:12px;color:#9a3412;">
+              📎 Attached snapshot: <strong>intruder.jpg</strong>
+            </div>
+            """
+        } else {
+            attachmentBanner = ""
+        }
+
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+        <body style="margin:0;padding:24px 12px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Helvetica Neue',Arial,sans-serif;color:#111827;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;box-shadow:0 4px 16px rgba(15,23,42,0.06);">
+            <tr>
+              <td style="padding:18px 22px;background:\(accent.bg);border-bottom:1px solid \(accent.border);">
+                <div style="font-size:11px;font-weight:600;letter-spacing:0.4px;text-transform:uppercase;color:\(accent.badgeText);margin-bottom:6px;">
+                  <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:\(accent.dot);margin-right:6px;vertical-align:middle;"></span>BLEUnlock
+                </div>
+                <div style="font-size:17px;font-weight:700;color:#111827;line-height:1.35;">\(escapeHTML(payload.title))</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 22px 20px 22px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+                  \(rowsHTML)
+                </table>
+                \(attachmentBanner)
+                <div style="margin-top:16px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af;text-align:center;">
+                  BLEUnlock · \(escapeHTML(payload.hostName))\(payload.timestampISO8601.isEmpty ? "" : " · \(escapeHTML(payload.timestampISO8601))")
+                </div>
+              </td>
+            </tr>
+          </table>
+        </body>
+        </html>
+        """
     }
 }
 

@@ -53,6 +53,7 @@ struct BLEUnlockSettingsView: View {
     var onOpenNotificationsManager: () -> Void
     var onOpenActivityHistory: () -> Void
     var onOpenReturnBriefs: () -> Void
+    var onOpenWeeklyReport: () -> Void
     var onOpenCalibrationWizard: () -> Void
     var onOpenSignalChart: (UUID) -> Void
     var onOpenURLSchemeGuide: () -> Void
@@ -1383,13 +1384,25 @@ struct BLEUnlockSettingsView: View {
             SettingsCard(title: t("ui_shortcut_quick_entries_section")) {
                 shortcutRow(title: t("ui_shortcut_open_settings"), action: .openSettings)
                 SettingsRowDivider()
-                shortcutRow(title: t("ui_shortcut_open_logs"), action: .openLogs)
+                shortcutRow(title: t("ui_shortcut_open_briefs"), action: .openReturnBriefs)
                 SettingsRowDivider()
-                shortcutRow(title: t("ui_shortcut_open_activity_history"), action: .openActivityHistory)
+                shortcutRow(title: t("ui_shortcut_open_weekly_report"), action: .openWeeklyReport)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_signal_chart"), action: .openSignalChart)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_calibration"), action: .openCalibrationWizard)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_profiles"), action: .openProfilesManager)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_backup"), action: .openBackupCenter)
                 SettingsRowDivider()
                 shortcutRow(title: t("ui_shortcut_open_scripts"), action: .openScriptsManager)
                 SettingsRowDivider()
                 shortcutRow(title: t("ui_shortcut_open_notifications"), action: .openNotificationsManager)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_activity_history"), action: .openActivityHistory)
+                SettingsRowDivider()
+                shortcutRow(title: t("ui_shortcut_open_logs"), action: .openLogs)
             }
         }
     }
@@ -1669,6 +1682,23 @@ struct BLEUnlockSettingsView: View {
                     }
                     Spacer()
                     Button(action: onOpenReturnBriefs) {
+                        Text(t("ui_manage_ellipsis")).frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    .frame(width: AppPickerWidth.standard)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                SettingsRowDivider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("ui_weekly_title")).font(.system(size: 13))
+                        Text(t("ui_weekly_caption"))
+                            .font(.system(size: 11)).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button(action: onOpenWeeklyReport) {
                         Text(t("ui_manage_ellipsis")).frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)

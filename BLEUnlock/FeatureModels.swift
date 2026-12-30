@@ -902,6 +902,7 @@ struct BLEUnlockBackupConfig: Codable, Equatable {
     var antiTamperRelockOnIntruder: Bool? = nil
     var powerUnplugAlertEnabled: Bool? = nil
     var returnBriefSettings: ReturnBriefSettings? = nil
+    var weeklyReportConfig: WeeklyReportConfig? = nil
     var externalStatusExportEnabled: Bool? = nil
     var sanitizedSensitiveTokens: Bool?
     var defaultPausePreset: Int

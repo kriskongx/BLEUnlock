@@ -117,6 +117,8 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var eventNotificationChannels: [EventNotificationChannel] = []
     @Published var notificationQuietHours: NotificationQuietHours = .defaultQuietHours
     @Published var notificationTemplate: NotificationTemplateConfig = .defaultTemplate
+    @Published var weeklyReportConfig: WeeklyReportConfig = .defaultConfig
+    @Published var weeklyReportHistory: [WeeklyReportSnapshot] = []
     @Published var notificationDeliveryHistory: [NotificationDeliveryRecord] = []
     @Published var notificationLastStatuses: [UUID: NotificationStatusBadge] = [:]
     @Published var intrudedOnlyWhenAway: Bool = true
@@ -133,6 +135,7 @@ final class BLEUnlockUIStore: ObservableObject {
     @Published var connectedDisplayNames: [String] = []
     @Published var localSyncFolderPath: String = ""
     @Published var localSyncAutoBackupEnabled: Bool = false
+    @Published var localSyncLastBackupAt: Date? = nil
     @Published var passwordBreakerTripped: Bool = false
     @Published var activeLockBlockerHint: String? = nil
     /// Compact variant of `activeLockBlockerHint` for the right-click menu,
@@ -519,6 +522,8 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.eventNotificationChannels, to: app.eventNotificationChannels())
         setIfChanged(\.notificationQuietHours, to: app.notificationQuietHours())
         setIfChanged(\.notificationTemplate, to: app.notificationTemplate())
+        setIfChanged(\.weeklyReportConfig, to: app.weeklyReportConfig())
+        setIfChanged(\.weeklyReportHistory, to: app.weeklyReportHistory())
         setIfChanged(\.notificationDeliveryHistory, to: app.notificationDeliveryHistory)
         let mappedNotifStatuses = app.notificationLastStatuses.mapValues {
             NotificationStatusBadge(ok: $0.ok, message: $0.message)
@@ -546,6 +551,7 @@ final class BLEUnlockUIStore: ObservableObject {
         setIfChanged(\.connectedDisplayNames, to: SystemContextDetector.connectedDisplayNames())
         setIfChanged(\.localSyncFolderPath, to: app.localSyncBackupFolderPath())
         setIfChanged(\.localSyncAutoBackupEnabled, to: app.isLocalSyncAutoBackupEnabled())
+        setIfChanged(\.localSyncLastBackupAt, to: app.localSyncLastBackupDate())
         setIfChanged(\.passwordBreakerTripped, to: app.passwordUnlockBreaker.isTripped)
         setIfChanged(\.falseLockSuggestion, to: app.currentFalseLockSuggestion())
 
@@ -785,6 +791,45 @@ final class BLEUnlockUIStore: ObservableObject {
 
     func setNotificationTemplate(_ tpl: NotificationTemplateConfig) {
         appDelegate?.setNotificationTemplate(tpl)
+        refreshNow()
+    }
+
+    func saveWeeklyReportConfig(_ config: WeeklyReportConfig) {
+        appDelegate?.saveWeeklyReportConfig(config)
+        refreshNow()
+    }
+
+    func buildCurrentWeeklyReportSnapshot(periodDays: Int? = nil) -> WeeklyReportSnapshot? {
+        appDelegate?.buildCurrentWeeklyReportSnapshot(periodDays: periodDays)
+    }
+
+    func generateWeeklyReport(includeAI: Bool, periodDays: Int? = nil, completion: @escaping (WeeklyReportSnapshot, String?) -> Void) {
+        appDelegate?.generateWeeklyReport(includeAI: includeAI, periodDays: periodDays, saveToHistory: true) { [weak self] snap, aiErr in
+            self?.refreshNow()
+            completion(snap, aiErr)
+        }
+    }
+
+    func analyzeExistingWeeklyReport(_ snapshot: WeeklyReportSnapshot, completion: @escaping (Result<WeeklyReportSnapshot, AIAnalysisError>) -> Void) {
+        appDelegate?.analyzeExistingWeeklyReport(snapshot) { [weak self] result in
+            self?.refreshNow()
+            completion(result)
+        }
+    }
+
+    func sendWeeklyReport(snapshot: WeeklyReportSnapshot, channelIDs: [UUID]? = nil, completion: @escaping (Result<Int, EventNotificationError>) -> Void) {
+        appDelegate?.sendWeeklyReport(snapshot: snapshot, channelIDs: channelIDs) { [weak self] result in
+            self?.refreshNow()
+            completion(result)
+        }
+    }
+
+    func testAIAnalysisConfig(_ config: AIAnalysisConfig, completion: @escaping (Result<String, AIAnalysisError>) -> Void) {
+        appDelegate?.testAIAnalysisConfig(config, completion: completion)
+    }
+
+    func clearWeeklyReportHistory() {
+        appDelegate?.clearWeeklyReportHistory()
         refreshNow()
     }
 

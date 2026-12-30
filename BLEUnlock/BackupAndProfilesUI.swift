@@ -185,7 +185,19 @@ struct WebDAVBackupView: View {
                         if !store.localSyncFolderPath.isEmpty {
                             SettingsRowDivider()
                             HStack(spacing: 8) {
-                                Spacer()
+                                if let lastAt = store.localSyncLastBackupAt {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                        Text(String(format: t("ui_webdav_last_sync"), Self.syncDateFormatter.string(from: lastAt), t("ui_icloud_sync_backup_ok")))
+                                            .font(.system(size: 11).monospacedDigit())
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                }
+                                Spacer(minLength: 8)
                                 Button(t("ui_icloud_sync_restore_btn")) {
                                     store.restoreFromLocalSyncFolder()
                                 }

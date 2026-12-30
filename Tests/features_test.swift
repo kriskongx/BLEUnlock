@@ -1134,6 +1134,162 @@ struct FeatureTests {
                redactedEmail.endpointURL == "smtps://smtp.example.com:465",
                "Email backup redaction must strip password and URL credentials while keeping server host:port")
 
+        // 44. Weekly Report aggregation, scheduler & OpenAI/Claude AI client
+        var wrCal = Calendar(identifier: .gregorian)
+        wrCal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let wrNow = wrCal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 10, minute: 0))!
+        let wrEvents: [ActivityEvent] = [
+            ActivityEvent(date: wrNow.addingTimeInterval(-3600), kind: .unlocked, deviceName: "iPhone"),
+            ActivityEvent(date: wrNow.addingTimeInterval(-7200), kind: .lockedAway, deviceName: "iPhone"),
+            ActivityEvent(date: wrNow.addingTimeInterval(-10000), kind: .lockCanceled, deviceName: "iPhone"),
+            ActivityEvent(date: wrNow.addingTimeInterval(-20000), kind: .scriptExecuted, detail: "sync.sh"),
+            ActivityEvent(date: wrNow.addingTimeInterval(-25000), kind: .intruded),
+            ActivityEvent(date: wrNow.addingTimeInterval(-10 * 86400), kind: .unlocked, deviceName: "OldDevice")
+        ]
+        let wrSnap = WeeklyReportBuilder.build(
+            events: wrEvents,
+            briefs: [],
+            scriptHistory: [],
+            configContext: WeeklyReportConfigContext(unlockRSSI: -60, lockRSSI: -75, lockDelay: 5, passiveMode: false, unlockMode: "adaptive"),
+            now: wrNow,
+            calendar: wrCal
+        )
+        expect(wrSnap.totalUnlocks == 1 && wrSnap.totalAutoLocks == 1 && wrSnap.totalCanceledLocks == 1 && wrSnap.cancelRatePercent == 50,
+               "WeeklyReportBuilder should count 7-day events and exclude 10-day-old events")
+        expect(wrSnap.dailyStats.count == 7 && wrSnap.totalAlerts == 1 && wrSnap.totalScriptsOK == 1,
+               "WeeklyReportBuilder should produce 7 daily buckets and aggregate alerts & scripts")
+        let wrBody = WeeklyReportBuilder.formatNotificationBody(snapshot: wrSnap, hostName: "MyMac", chinese: true)
+        expect(wrBody.contains("自动解锁：1") && wrBody.contains("取消率 50%"),
+               "Formatted weekly report body should include key Chinese summary metrics")
+
+        let monConfig = WeeklyReportConfig(enabled: true, weekday: 2, hour: 9, minute: 0) // Monday 09:00
+        let monAfter = wrCal.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 10, minute: 30))! // Mon 10:30
+        let dueKey = WeeklyReportScheduler.duePeriodKey(config: monConfig, now: monAfter, calendar: wrCal)
+        expect(dueKey == "2026-12-28-09:00", "Weekly scheduler must detect due report shortly after scheduled slot")
+        var sentMonConfig = monConfig
+        sentMonConfig.lastSentPeriodKey = dueKey
+        expect(WeeklyReportScheduler.duePeriodKey(config: sentMonConfig, now: monAfter, calendar: wrCal) == nil,
+               "Weekly scheduler must not re-send for the same period key")
+        let thuLate = wrCal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 15, minute: 0))! // >48h after Mon 09:00
+        expect(WeeklyReportScheduler.duePeriodKey(config: monConfig, now: thuLate, calendar: wrCal) == nil,
+               "Weekly scheduler must skip catch-up outside 48h window")
+
+        expect(AIAnalysisClient.resolvedEndpointURL(format: .openAI, raw: "https://api.openai.com/v1")?.absoluteString == "https://api.openai.com/v1/chat/completions",
+               "OpenAI /v1 base URL should resolve to /v1/chat/completions")
+        expect(AIAnalysisClient.resolvedEndpointURL(format: .openAI, raw: "https://api.deepseek.com")?.absoluteString == "https://api.deepseek.com/v1/chat/completions",
+               "OpenAI root URL should resolve to /v1/chat/completions")
+        expect(AIAnalysisClient.resolvedEndpointURL(format: .claude, raw: "https://api.anthropic.com")?.absoluteString == "https://api.anthropic.com/v1/messages",
+               "Claude root URL should resolve to /v1/messages")
+        expect(AIAnalysisClient.resolvedEndpointURL(format: .claude, raw: "https://proxy.example.com/v1/messages")?.absoluteString == "https://proxy.example.com/v1/messages",
+               "Full Claude messages URL must not be duplicated")
+
+        let localOllama = AIAnalysisConfig(enabled: true, format: .openAI, endpointURL: "http://127.0.0.1:11434/v1", apiKey: "", model: "qwen2.5:7b")
+        if case .success(let ollamaReq) = AIAnalysisClient.buildRequest(config: localOllama, systemPrompt: "sys", userPrompt: "hi") {
+            expect(ollamaReq.url?.absoluteString == "http://127.0.0.1:11434/v1/chat/completions",
+                   "Local Ollama OpenAI request should succeed without API key")
+        } else {
+            expect(false, "Local Ollama AI request build failed")
+        }
+
+        let claudeCfg = AIAnalysisConfig(enabled: true, format: .claude, endpointURL: "https://api.anthropic.com/v1", apiKey: "sk-ant-test", model: "claude-sonnet-4-5")
+        if case .success(let claudeReq) = AIAnalysisClient.buildRequest(config: claudeCfg, systemPrompt: "sys", userPrompt: "hi") {
+            expect(claudeReq.value(forHTTPHeaderField: "x-api-key") == "sk-ant-test" &&
+                   claudeReq.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01",
+                   "Claude request must attach x-api-key and anthropic-version headers")
+        } else {
+            expect(false, "Claude AI request build failed")
+        }
+
+        let openAIRespData = Data(#"{"choices":[{"message":{"content":"Great week!"}}]}"#.utf8)
+        expect(AIAnalysisClient.extractAssistantText(format: .openAI, data: openAIRespData) == "Great week!",
+               "OpenAI response extractor should parse message.content string")
+        let claudeRespData = Data(#"{"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"All thresholds healthy."}]}"#.utf8)
+        expect(AIAnalysisClient.extractAssistantText(format: .claude, data: claudeRespData) == "All thresholds healthy.",
+               "Claude response extractor should ignore thinking blocks and return text content")
+        let redactedAI = claudeCfg.redactedForBackup()
+        expect(redactedAI.apiKey.isEmpty && redactedAI.model == "claude-sonnet-4-5",
+               "AI config backup redaction must strip API key while preserving model")
+
+        // 45. 15/30-day weekly report range, cross-day departure counting & AI insight section parser
+        let snap15 = WeeklyReportBuilder.build(
+            events: wrEvents,
+            briefs: [],
+            scriptHistory: [],
+            configContext: nil,
+            periodDays: 15,
+            now: wrNow,
+            calendar: wrCal
+        )
+        expect(snap15.periodDays == 15 && snap15.dailyStats.count == 15 && snap15.totalUnlocks == 2,
+               "15-day report should produce 15 daily buckets and include 10-day-old events")
+
+        let parsedAI = AIInsightParser.parse("""
+        1) 本周概览与使用规律
+        共自动解锁 12 次，主设备为 iPhone。
+
+        2) 安全与自动化健康度
+        - 取消率 0%，表现良好
+        - 脚本 36 次全部成功
+
+        3) 阈值与体验优化建议
+        当前 `unlockRSSI=-60` 稳定，保持现状即可。
+        """)
+        expect(parsedAI.count == 3 &&
+               parsedAI[0].kind == .overview && parsedAI[0].title == "本周概览与使用规律" &&
+               parsedAI[1].kind == .security && parsedAI[1].bullets.count == 2 &&
+               parsedAI[2].kind == .tuning && parsedAI[2].paragraphs.count == 1,
+               "AIInsightParser must extract structured sections, bullets, and semantic kinds cleanly")
+
+        let denseParsed = AIInsightParser.parse("""
+        1) 周期概览与使用规律
+        本周自动解锁12次、自动锁定8次。设备以 iPhone 为主 (18次)。共8次离开，累计93小时。
+        """)
+        expect(denseParsed.count == 1 && denseParsed[0].bullets.count == 3 && denseParsed[0].paragraphs.isEmpty,
+               "AIInsightParser must split dense multi-sentence paragraphs into separate scannable bullets")
+
+        // 46. HTML Email multipart/alternative, markdown/XSS escaping & hidden AI model name
+        var wrWithAI = wrSnap
+        wrWithAI.aiSummary = "1) 周期概览与使用规律\n- **状态**：`unlockRSSI=-60` 稳定。"
+        wrWithAI.aiModelUsed = "gpt-6-luna"
+        let plainWeeklyWithAI = WeeklyReportBuilder.formatNotificationBody(snapshot: wrWithAI, hostName: "My<Mac>", chinese: true)
+        expect(plainWeeklyWithAI.contains("【AI 智能分析】") && !plainWeeklyWithAI.contains("gpt-6-luna"),
+               "Plain-text weekly report must not expose concrete AI model name")
+        let htmlWeekly = WeeklyReportBuilder.formatNotificationHTML(snapshot: wrWithAI, hostName: "My<Mac>", chinese: true)
+        expect(htmlWeekly.contains("<!DOCTYPE html>") && htmlWeekly.contains("My&lt;Mac&gt;") &&
+               htmlWeekly.contains("<strong") && htmlWeekly.contains("<code") &&
+               !htmlWeekly.contains("gpt-6-luna"),
+               "Weekly HTML email must escape host HTML, render inline markdown, and hide AI model name")
+        let mimeAlt = String(
+            data: SMTPNotificationClient.buildMIMEMessage(
+                from: "alice@qq.com",
+                recipients: ["bob@example.com"],
+                subject: "Weekly Report",
+                body: plainWeeklyWithAI,
+                htmlBody: htmlWeekly,
+                jpegAttachment: nil
+            ),
+            encoding: .utf8
+        )!
+        expect(mimeAlt.contains("Content-Type: multipart/alternative;") &&
+               mimeAlt.contains("Content-Type: text/plain; charset=\"UTF-8\"") &&
+               mimeAlt.contains("Content-Type: text/html; charset=\"UTF-8\""),
+               "SMTP HTML email must produce multipart/alternative with text/plain and text/html parts")
+        let mimeMixedAlt = String(
+            data: SMTPNotificationClient.buildMIMEMessage(
+                from: "alice@qq.com",
+                recipients: ["bob@example.com"],
+                subject: "Intruder Alert",
+                body: "Alert",
+                htmlBody: "<b>Alert</b>",
+                jpegAttachment: fakeJPEG
+            ),
+            encoding: .utf8
+        )!
+        expect(mimeMixedAlt.contains("Content-Type: multipart/mixed;") &&
+               mimeMixedAlt.contains("Content-Type: multipart/alternative;") &&
+               mimeMixedAlt.contains("Content-Disposition: attachment; filename=\"intruder.jpg\""),
+               "SMTP photo+HTML email must nest multipart/alternative inside multipart/mixed")
+
         checkScreenLocks()
         checkSignalLearning()
         checkSignalReplay()

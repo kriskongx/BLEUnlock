@@ -45,6 +45,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var urlSchemeGuideWindow: NSWindow?
     private var activityHistoryWindow: NSWindow?
     private var briefCenterWindow: NSWindow?
+    private var weeklyReportWindow: NSWindow?
     private var briefPanel: NSPanel?
     private var briefPanelID: UUID?
     private var reviewingBriefID: UUID?
@@ -95,6 +96,7 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             || (urlSchemeGuideWindow?.isVisible == true)
             || (activityHistoryWindow?.isVisible == true)
             || (briefCenterWindow?.isVisible == true)
+            || (weeklyReportWindow?.isVisible == true)
             || (distanceCalibrationWindow?.isVisible == true)
             || (intruderSnapshotsWindow?.isVisible == true)
             || (onboardingWindow?.isVisible == true)
@@ -496,6 +498,11 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 symbolName: "hand.wave"
             ),
             makeMenuItem(
+                title: t("ui_weekly_title"),
+                action: #selector(handleOpenWeeklyReport),
+                symbolName: "chart.bar.doc.horizontal"
+            ),
+            makeMenuItem(
                 title: t("ui_activity_history_section"),
                 action: #selector(handleOpenActivityHistory),
                 symbolName: "clock.arrow.circlepath"
@@ -554,6 +561,10 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     @objc private func handleOpenBriefs() {
         openBriefCenter()
+    }
+
+    @objc private func handleOpenWeeklyReport() {
+        openWeeklyReportCenter()
     }
 
     @objc private func handleToggleMonitoredDevice(_ sender: NSMenuItem) {
@@ -1064,6 +1075,52 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
     }
 
+    func toggleReturnBriefsWindow() {
+        toggleManagedWindow(briefCenterWindow) {
+            self.openBriefCenter()
+        }
+    }
+
+    func toggleWeeklyReportWindow() {
+        toggleManagedWindow(weeklyReportWindow) {
+            self.openWeeklyReportCenter()
+        }
+    }
+
+    func toggleSignalChartWindow() {
+        toggleManagedWindow(rssiChartWindow) {
+            self.store.refreshNow()
+            if let device = self.store.monitoredDevices.max(by: { ($0.rssi ?? -127) < ($1.rssi ?? -127) }) {
+                self.openRSSIChartWindow(for: device.id)
+            } else {
+                self.showStatusToast(
+                    symbol: "waveform.path.ecg",
+                    isGreen: false,
+                    title: t("ui_chart_window_title"),
+                    subtitle: t("ui_calib_no_device")
+                )
+            }
+        }
+    }
+
+    func toggleCalibrationWizardWindow() {
+        toggleManagedWindow(distanceCalibrationWindow) {
+            self.openCalibrationWizardDialog()
+        }
+    }
+
+    func toggleWiFiProfilesWindow() {
+        toggleManagedWindow(wifiProfilesWindow) {
+            self.openWiFiProfilesDialog()
+        }
+    }
+
+    func toggleWebDAVBackupWindow() {
+        toggleManagedWindow(webDAVWindow) {
+            self.openWebDAVDialog()
+        }
+    }
+
     func openActivityHistoryDialog() {
         presentHostedWindow(
             storage: \.activityHistoryWindow,
@@ -1095,6 +1152,23 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             }
         )
         reviewingBriefID = review
+    }
+
+    func openWeeklyReportCenter() {
+        presentHostedWindow(
+            storage: \.weeklyReportWindow,
+            title: t("ui_weekly_title"),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            sizing: .fixed(width: 720, height: 560, minSize: NSSize(width: 680, height: 520)),
+            makeView: {
+                WeeklyReportCenterView(
+                    store: self.store,
+                    onOpenNotificationsManager: { [weak self] in
+                        self?.openEventNotificationsDialog()
+                    }
+                )
+            }
+        )
     }
 
     func showReturnBrief(_ brief: ReturnBrief) {
@@ -1739,6 +1813,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         urlSchemeGuideWindow = nil
         activityHistoryWindow?.close()
         activityHistoryWindow = nil
+        weeklyReportWindow?.close()
+        weeklyReportWindow = nil
         distanceCalibrationWindow?.close()
         distanceCalibrationWindow = nil
         intruderSnapshotsWindow?.close()
@@ -1911,6 +1987,9 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             onOpenReturnBriefs: { [weak self] in
                 self?.openBriefCenter(options: true)
             },
+            onOpenWeeklyReport: { [weak self] in
+                self?.openWeeklyReportCenter()
+            },
             onOpenCalibrationWizard: { [weak self] in
                 self?.openCalibrationWizardDialog()
             },
@@ -2014,6 +2093,8 @@ final class ModernUIController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 urlSchemeGuideWindow = nil
             } else if closingWindow === activityHistoryWindow {
                 activityHistoryWindow = nil
+            } else if closingWindow === weeklyReportWindow {
+                weeklyReportWindow = nil
             } else if closingWindow === briefCenterWindow {
                 briefCenterWindow = nil
                 if let id = reviewingBriefID {

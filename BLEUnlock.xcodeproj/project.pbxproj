@@ -15,6 +15,9 @@
 		C0DE0000000000000000004D /* ReturnBrief.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000004E /* ReturnBrief.swift */; };
 		C0DE0000000000000000004F /* ReturnBriefService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000050 /* ReturnBriefService.swift */; };
 		C0DE00000000000000000051 /* ReturnBriefUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000052 /* ReturnBriefUI.swift */; };
+		C0DE00000000000000000053 /* WeeklyReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000054 /* WeeklyReport.swift */; };
+		C0DE00000000000000000055 /* WeeklyReportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000056 /* WeeklyReportService.swift */; };
+		C0DE00000000000000000057 /* WeeklyReportUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000058 /* WeeklyReportUI.swift */; };
 		C0DE00000000000000000003 /* ModernUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000004 /* ModernUI.swift */; };
 		C0DE00000000000000000009 /* SettingsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000000A /* SettingsUI.swift */; };
 		C0DE0000000000000000000B /* RSSIChartUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE0000000000000000000C /* RSSIChartUI.swift */; };
@@ -86,6 +89,9 @@
 		C0DE0000000000000000004E /* ReturnBrief.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBrief.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000050 /* ReturnBriefService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBriefService.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000052 /* ReturnBriefUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReturnBriefUI.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000054 /* WeeklyReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReport.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000056 /* WeeklyReportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportService.swift; sourceTree = "<group>"; };
+		C0DE00000000000000000058 /* WeeklyReportUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportUI.swift; sourceTree = "<group>"; };
 		C0DE00000000000000000004 /* ModernUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernUI.swift; sourceTree = "<group>"; };
 		C0DE0000000000000000000A /* SettingsUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsUI.swift; sourceTree = "<group>"; };
 		C0DE0000000000000000000C /* RSSIChartUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSIChartUI.swift; sourceTree = "<group>"; };
@@ -209,6 +215,9 @@
 				C0DE0000000000000000004E /* ReturnBrief.swift */,
 				C0DE00000000000000000050 /* ReturnBriefService.swift */,
 				C0DE00000000000000000052 /* ReturnBriefUI.swift */,
+				C0DE00000000000000000054 /* WeeklyReport.swift */,
+				C0DE00000000000000000056 /* WeeklyReportService.swift */,
+				C0DE00000000000000000058 /* WeeklyReportUI.swift */,
 				C0DE00000000000000000004 /* ModernUI.swift */,
 				C0DE0000000000000000000A /* SettingsUI.swift */,
 				C0DE0000000000000000000C /* RSSIChartUI.swift */,
@@ -429,6 +438,9 @@
 				C0DE0000000000000000004D /* ReturnBrief.swift in Sources */,
 				C0DE0000000000000000004F /* ReturnBriefService.swift in Sources */,
 				C0DE00000000000000000051 /* ReturnBriefUI.swift in Sources */,
+				C0DE00000000000000000053 /* WeeklyReport.swift in Sources */,
+				C0DE00000000000000000055 /* WeeklyReportService.swift in Sources */,
+				C0DE00000000000000000057 /* WeeklyReportUI.swift in Sources */,
 				C0DE00000000000000000003 /* ModernUI.swift in Sources */,
 				C0DE00000000000000000009 /* SettingsUI.swift in Sources */,
 				C0DE0000000000000000000B /* RSSIChartUI.swift in Sources */,

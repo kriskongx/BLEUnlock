@@ -180,6 +180,7 @@ run_tests() {
         BLEUnlock/ProximityTuning.swift \
         BLEUnlock/ReturnBrief.swift \
         BLEUnlock/ReturnBriefService.swift \
+        BLEUnlock/WeeklyReport.swift \
         BLEUnlock/SystemHardwareDetectors.swift \
         BLEUnlock/WebDAVClient.swift \
         BLEUnlock/EventNotificationClient.swift \
@@ -399,16 +400,36 @@ info "CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}"
 
 step "编译 BLEUnlock"
 
+# 过滤 Xcode 后台探测锁屏 iOS 真机时在 stderr 刷屏的无关 DTDeviceKit 堆栈，
+# 同时原样保留所有编译器错误/警告及 xcodebuild 退出码。
+filter_xcodebuild_stderr() {
+    awk '
+        /DTDKRemoteDeviceConnection:.*(com\.apple\.mobile\.notification_proxy|com\.apple\.dtdevicekit|passcode protected)/ {
+            in_dtdk = 1
+            next
+        }
+        in_dtdk {
+            if (/^[[:space:]]+[0-9]+[[:space:]]+/ || /^\), DVTRadarComponentKey=/) {
+                next
+            }
+            in_dtdk = 0
+        }
+        { print; fflush() }
+    ' >&2
+}
+
 xcodebuild \
     -project "${PROJECT}" \
     -scheme "${SCHEME}" \
     -configuration "${CONFIGURATION}" \
+    -destination "generic/platform=macOS" \
     -derivedDataPath "${BUILD_DIR}" \
     MARKETING_VERSION="${MARKETING_VERSION}" \
     CURRENT_PROJECT_VERSION="${CURRENT_PROJECT_VERSION}" \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
-    build
+    build \
+    2> >(filter_xcodebuild_stderr)
 
 if [[ ! -d "${APP_PATH}" ]]; then
     error "编译完成，但没有找到:"

@@ -167,6 +167,7 @@ extension AppDelegate {
         case "power_unplugged": return t("ui_notif_ev_power_unplugged")
         case "script_failed": return t("ui_notif_ev_script_failed")
         case "script_succeeded": return t("ui_notif_ev_script_succeeded")
+        case "weekly_report": return t("ui_notif_ev_weekly_report")
         case "test": return t("ui_notif_ev_test")
         default: return eventArg
         }
