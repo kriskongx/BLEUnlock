@@ -217,79 +217,176 @@ private struct BriefIconButton: View {
     }
 }
 
-private struct BriefSidebarRow: View {
+private struct BriefSidebarTimelineRow: View {
     let brief: ReturnBrief
     let isSelected: Bool
+    let isLastInDay: Bool
     let action: () -> Void
     @State private var hovering = false
 
     private var crossDay: Bool { BriefText.isCrossDay(brief) }
 
+    private var nodeColor: Color {
+        if brief.needsAcknowledgement { return .orange }
+        if isSelected { return .accentColor }
+        return Color.secondary.opacity(0.55)
+    }
+
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Text(BriefText.dayHeading(brief.startedAt))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    if crossDay {
-                        Text(t("ui_brief_cross_day"))
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(isSelected ? .accentColor : .secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Capsule().fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07))
-                            )
+        HStack(spacing: 6) {
+            // Left vertical timeline rail + node
+            GeometryReader { geo in
+                let midX = geo.size.width / 2
+                let midY = geo.size.height / 2
+                ZStack {
+                    // Upper stem (always connects to day header or prior session in same day)
+                    Path { p in
+                        p.move(to: CGPoint(x: midX, y: 0))
+                        p.addLine(to: CGPoint(x: midX, y: midY))
                     }
-                    if brief.hasAlerts {
-                        Image(systemName: brief.needsAcknowledgement ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundColor(brief.needsAcknowledgement ? .orange : .secondary)
+                    .stroke(Color.secondary.opacity(0.22), lineWidth: 1.5)
+
+                    // Lower stem (only if another session follows in the same day)
+                    if !isLastInDay {
+                        Path { p in
+                            p.move(to: CGPoint(x: midX, y: midY))
+                            p.addLine(to: CGPoint(x: midX, y: geo.size.height))
+                        }
+                        .stroke(Color.secondary.opacity(0.22), lineWidth: 1.5)
                     }
-                }
 
-                Text(BriefText.sidebarRange(brief))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    Text(BriefText.duration(brief.duration))
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundColor(isSelected ? .accentColor : .secondary)
-                    Spacer(minLength: 2)
-                    Text(String(format: t("ui_brief_event_count"), brief.events.count))
-                        .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundColor(Color.secondary.opacity(0.72))
+                    // Node dot with clean halo
+                    if isSelected || brief.needsAcknowledgement {
+                        Circle()
+                            .fill(nodeColor.opacity(0.20))
+                            .frame(width: 15, height: 15)
+                            .position(x: midX, y: midY)
+                    }
+                    Circle()
+                        .fill(Color(NSColor.windowBackgroundColor))
+                        .frame(width: isSelected ? 10 : 9, height: isSelected ? 10 : 9)
+                        .position(x: midX, y: midY)
+                    Circle()
+                        .fill(nodeColor)
+                        .frame(width: isSelected ? 7.5 : 6, height: isSelected ? 7.5 : 6)
+                        .position(x: midX, y: midY)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(0.15)
-                            : (hovering ? Color.primary.opacity(0.06) : Color.primary.opacity(0.025))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(
-                        isSelected
-                            ? Color.accentColor.opacity(0.35)
-                            : (hovering ? Color.primary.opacity(0.10) : Color.primary.opacity(0.05)),
-                        lineWidth: isSelected ? 1 : 0.7
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(width: 18)
+
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(BriefText.sidebarRange(brief))
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if crossDay {
+                            Text(t("ui_brief_cross_day"))
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(isSelected ? .accentColor : .secondary)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule().fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07))
+                                )
+                        }
+                        if brief.hasAlerts {
+                            Image(systemName: brief.needsAcknowledgement ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(brief.needsAcknowledgement ? .orange : .secondary)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(BriefText.duration(brief.duration))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(isSelected ? .accentColor : .secondary)
+                        Spacer(minLength: 2)
+                        Text(String(format: t("ui_brief_event_count"), brief.events.count))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundColor(Color.secondary.opacity(0.68))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            isSelected
+                                ? Color.accentColor.opacity(0.15)
+                                : (hovering ? Color.primary.opacity(0.055) : Color.clear)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            isSelected
+                                ? Color.accentColor.opacity(0.35)
+                                : (hovering ? Color.primary.opacity(0.08) : Color.clear),
+                            lineWidth: isSelected ? 1 : 0.7
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 2.5)
+            .onHover { hovering = $0 }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct BriefSidebarDayHeader: View {
+    let date: Date
+    let count: Int
+    let isFirstSection: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            GeometryReader { geo in
+                let midX = geo.size.width / 2
+                let dotY = geo.size.height / 2
+                ZStack {
+                    // Downward stem connecting day header into its first session
+                    Path { p in
+                        p.move(to: CGPoint(x: midX, y: dotY))
+                        p.addLine(to: CGPoint(x: midX, y: geo.size.height))
+                    }
+                    .stroke(Color.secondary.opacity(0.22), lineWidth: 1.5)
+
+                    Circle()
+                        .fill(Color(NSColor.windowBackgroundColor))
+                        .frame(width: 8, height: 8)
+                        .position(x: midX, y: dotY)
+                    Circle()
+                        .strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1.5)
+                        .frame(width: 6.5, height: 6.5)
+                        .position(x: midX, y: dotY)
+                }
+            }
+            .frame(width: 18, height: 24)
+
+            Text(BriefText.dayHeading(date))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if count > 1 {
+                Text("×\(count)")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.secondary.opacity(0.72))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+            }
+        }
+        .padding(.top, isFirstSection ? 2 : 10)
+        .padding(.trailing, 4)
     }
 }
 
@@ -564,21 +661,52 @@ struct ReturnBriefCenter: View {
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.035)))
     }
 
+    private struct DaySection: Identifiable {
+        let dayStart: Date
+        let briefs: [ReturnBrief]
+        var id: Date { dayStart }
+    }
+
+    private var groupedHistory: [DaySection] {
+        let cal = Calendar.current
+        var sections: [DaySection] = []
+        for brief in store.history {
+            let day = cal.startOfDay(for: brief.startedAt)
+            if let last = sections.last, cal.isDate(last.dayStart, inSameDayAs: day) {
+                sections[sections.count - 1] = DaySection(dayStart: last.dayStart, briefs: last.briefs + [brief])
+            } else {
+                sections.append(DaySection(dayStart: day, briefs: [brief]))
+            }
+        }
+        return sections
+    }
+
     private func historyView(now: Date) -> some View {
-        HStack(spacing: 0) {
+        let sections = groupedHistory
+        return HStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(store.history) { brief in
-                        BriefSidebarRow(
-                            brief: brief,
-                            isSelected: selected?.id == brief.id,
-                            action: { selectedID = brief.id }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIdx, section in
+                        BriefSidebarDayHeader(
+                            date: section.dayStart,
+                            count: section.briefs.count,
+                            isFirstSection: sectionIdx == 0
                         )
+                        ForEach(Array(section.briefs.enumerated()), id: \.element.id) { idx, brief in
+                            BriefSidebarTimelineRow(
+                                brief: brief,
+                                isSelected: selected?.id == brief.id,
+                                isLastInDay: idx == section.briefs.count - 1,
+                                action: { selectedID = brief.id }
+                            )
+                        }
                     }
                 }
-                .padding(8)
+                .padding(.leading, 8)
+                .padding(.trailing, 14)
+                .padding(.vertical, 8)
             }
-            .frame(width: 228)
+            .frame(width: 252)
             Divider()
             if let selected { timeline(selected, now: now).id(selected.id) }
         }
@@ -756,6 +884,7 @@ struct ReturnBriefCenter: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .padding(.trailing, 14)
             }
         }
         .padding(14)
