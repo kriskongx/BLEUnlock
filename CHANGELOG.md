@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.21.0] - 2026-12-30
+
+### Added
+
+- **Weekly Report & AI Insights Center**: Summarize 7-, 15-, or 30-day away time, unlock/lock activity, security/script health, and top devices with an adaptive daily trend chart; schedule automatic weekly push to selected notification channels (with 48-hour sleep/wake catch-up and one-click test push); and run optional privacy-safe AI insights via universal OpenAI-compatible or Claude (Anthropic) APIs (with provider presets and structured insight cards).
+- **Native Email (SMTP) Notification Channel & Styled HTML Reports**: Add a native `URLSessionStreamTask` SMTP client supporting SSL/TLS, STARTTLS, plaintext, `AUTH PLAIN`/`AUTH LOGIN` fallback, one-click QQ / 163 / Gmail / iCloud / Outlook presets, multi-recipients, JPEG intruder photo attachments, and credential-safe backup redaction; send styled `multipart/alternative` HTML + plain-text emails with KPI cards, proportional device bars, trend charts, structured AI cards, and anti-trimming headers.
+- **Extra Global Shortcuts & Sync Folder Backup Timestamp**: Add 6 toggleable global shortcut entries (Return Brief, Weekly Report & AI Insights, Live Signal Chart, Distance Calibration Wizard, Context Profiles, and Backup & Sync Center), and display the last backup timestamp on the iCloud Drive / local sync folder card with cached file-modification fallback.
+
+### Changed
+
+- **Timeline Return Brief & Native Provider Menu Icons**: Redesign the Return Brief sidebar into calendar-day groups along a continuous vertical timeline rail with state nodes, and render SF Symbol icons directly inside notification provider menus using native AppKit `NSPopUpButton`.
+- **Build Pipeline Noise Filtering & Verification**: Pin `-destination "generic/platform=macOS"` and strip locked-iOS `DTDKRemoteDeviceConnection` stderr noise in `build.sh` while preserving exit codes and real compiler diagnostics, and expand verification to 472 automated tests (81 proximity + 391 feature checks) plus 973 synchronized English & Simplified Chinese localization keys with zero compiler warnings.
+
+### Fixed
+
+- **Weekly Cross-Day Counting, Scrollbar Layout & Email Footer Trimming**: Count overnight departures once on their departure day while splitting duration across local calendar days, add trailing scrollbar clearance in Weekly Report and Return Brief under macOS "Always show scroll bars", and replace collapsed email client `[•••]` footers with clean horizontal dividers and unique message headers.
+
 ## [1.20.0] - 2026-12-24
 
 ### Added
@@ -125,6 +142,7 @@ Based on the upstream [Skyearn/BLEUnlock v1.14.6 release].
 - In-app update checks and release links now point to `kriskongx/BLEUnlock`.
 - Local version detection ignores Git tags that do not represent versions.
 
+[1.21.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.21.0
 [1.20.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.20.0
 [1.19.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.19.0
 [1.18.0]: https://github.com/kriskongx/BLEUnlock/releases/tag/v1.18.0

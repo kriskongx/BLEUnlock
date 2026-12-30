@@ -30,7 +30,8 @@
 - **Media & Anti-Tamper Protection**: Pause and resume up to 10 native players/browsers (Music, Apple TV, QuickTime, Spotify, VLC, Safari, Chrome, Arc, Edge, Brave), auto-mute on lock, capture silent webcam snapshots on away non-Bluetooth unlocks (with in-app gallery & Telegram/WeCom/ntfy/Email photo push), play alert chimes, optionally auto re-lock, and detect away AC power unplugs.
 
 ### Automation, Backup & Native Diagnostics
-- **Multi-Script Runner & 9-Channel Push**: Run shell scripts with custom arguments/environment variables, timeouts, cooldowns, and logs; push alerts to Bark, Telegram, Feishu, DingTalk, WeCom, PushDeer, ntfy, Email (SMTP), and Webhooks with quiet hours and templates.
+- **Multi-Script Runner & 9-Channel Push**: Run shell scripts with custom arguments/environment variables, timeouts, cooldowns, and logs; push alerts to Bark, Telegram, Feishu, DingTalk, WeCom, PushDeer, ntfy, Email (SMTP with styled HTML emails), and Webhooks with quiet hours and templates.
+- **Weekly Report & AI Insights**: Review 7-, 15-, or 30-day away time, unlock/lock trends, and security/script health with scheduled weekly push and optional privacy-safe OpenAI-compatible or Claude API insights.
 - **macOS Shortcuts (`AppIntents`) & URL Scheme**: Native Shortcuts actions on macOS 13+ (with dynamic Profile & Script dropdown pickers), `bleunlock://` URL commands, and live `status.json` output for Raycast and SketchyBar.
 - **Unified Backup & Sync**: Local JSON export/import, automatic iCloud Drive / synced folder backup, and encrypted WebDAV cloud backup (AES-256-CBC + HMAC-SHA256 + pre-restore diff preview + Keep Local Devices option).
 - **1-Click Health Check & In-App Updater**: Built-in diagnostics panel pinpoints exact permission, Keychain, or lock-guard blockers with one-click fixes, exports redacted `.zip` diagnostic bundles, and installs signed GitHub Releases in-app with SHA-256 verification.
