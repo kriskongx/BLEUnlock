@@ -1,7 +1,7 @@
 import Foundation
 import CommonCrypto
 
-// MARK: - Event Push Notifications (Bark, Telegram, Feishu, DingTalk, WeCom, PushDeer, ntfy, Webhook)
+// MARK: - Event Push Notifications (Bark, Telegram, Feishu, DingTalk, WeCom, PushDeer, ntfy, Email, Webhook)
 
 enum NotificationProviderKind: String, Codable, CaseIterable, Identifiable {
     case bark
@@ -11,6 +11,7 @@ enum NotificationProviderKind: String, Codable, CaseIterable, Identifiable {
     case wecom
     case pushdeer
     case ntfy
+    case email
     case webhook
 
     var id: String { rawValue }
@@ -24,6 +25,7 @@ enum NotificationProviderKind: String, Codable, CaseIterable, Identifiable {
         case .wecom: return "building.2.fill"
         case .pushdeer: return "antenna.radiowaves.left.and.right"
         case .ntfy: return "megaphone.fill"
+        case .email: return "envelope.fill"
         case .webhook: return "network"
         }
     }
@@ -37,6 +39,7 @@ enum NotificationProviderKind: String, Codable, CaseIterable, Identifiable {
         case .wecom: return NSLocalizedString("ui_notif_provider_wecom", value: "WeCom Bot", comment: "")
         case .pushdeer: return "PushDeer"
         case .ntfy: return "ntfy"
+        case .email: return NSLocalizedString("ui_notif_provider_email", value: "Email (SMTP)", comment: "")
         case .webhook: return NSLocalizedString("ui_notif_provider_webhook", value: "Webhook", comment: "")
         }
     }
@@ -50,6 +53,7 @@ enum NotificationProviderKind: String, Codable, CaseIterable, Identifiable {
         case .wecom: return ""
         case .pushdeer: return "https://api2.pushdeer.com/message/push"
         case .ntfy: return "https://ntfy.sh/"
+        case .email: return ""
         case .webhook: return ""
         }
     }
@@ -70,6 +74,10 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
     var barkLevel: String // "" / "auto" / "active" / "timeSensitive" / "passive"
     var barkIcon: String
     var barkArchive: Bool
+    // Email (SMTP) options
+    var smtpUsername: String
+    var smtpFromAddress: String
+    var smtpSecurity: String // "auto" / "ssl" / "starttls" / "none"
 
     init(
         id: UUID = UUID(),
@@ -84,7 +92,10 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
         barkSound: String = "",
         barkLevel: String = "auto",
         barkIcon: String = "",
-        barkArchive: Bool = false
+        barkArchive: Bool = false,
+        smtpUsername: String = "",
+        smtpFromAddress: String = "",
+        smtpSecurity: String = "auto"
     ) {
         self.id = id
         self.name = name
@@ -99,11 +110,15 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
         self.barkLevel = barkLevel
         self.barkIcon = barkIcon
         self.barkArchive = barkArchive
+        self.smtpUsername = smtpUsername
+        self.smtpFromAddress = smtpFromAddress
+        self.smtpSecurity = smtpSecurity
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, provider, enabled, endpointURL, tokenOrKey, chatIDOrTarget, triggers, allowInsecureSSL
         case barkSound, barkLevel, barkIcon, barkArchive
+        case smtpUsername, smtpFromAddress, smtpSecurity
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +136,9 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
         barkLevel = try c.decodeIfPresent(String.self, forKey: .barkLevel) ?? "auto"
         barkIcon = try c.decodeIfPresent(String.self, forKey: .barkIcon) ?? ""
         barkArchive = try c.decodeIfPresent(Bool.self, forKey: .barkArchive) ?? false
+        smtpUsername = try c.decodeIfPresent(String.self, forKey: .smtpUsername) ?? ""
+        smtpFromAddress = try c.decodeIfPresent(String.self, forKey: .smtpFromAddress) ?? ""
+        smtpSecurity = try c.decodeIfPresent(String.self, forKey: .smtpSecurity) ?? "auto"
     }
 
     var effectiveDisplayName: String {
@@ -133,7 +151,19 @@ struct EventNotificationChannel: Codable, Identifiable, Equatable {
         copy.tokenOrKey = ""
         let trimmed = copy.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            if let comps = URLComponents(string: trimmed), let host = comps.host, let scheme = comps.scheme {
+            if provider == .email {
+                if let comps = URLComponents(string: trimmed.contains("://") ? trimmed : "smtp://\(trimmed)"),
+                   let host = comps.host, !host.isEmpty {
+                    let portPart = comps.port.map { ":\($0)" } ?? ""
+                    if trimmed.contains("://"), let scheme = comps.scheme {
+                        copy.endpointURL = "\(scheme)://\(host)\(portPart)"
+                    } else {
+                        copy.endpointURL = "\(host)\(portPart)"
+                    }
+                } else {
+                    copy.endpointURL = "<redacted>"
+                }
+            } else if let comps = URLComponents(string: trimmed), let host = comps.host, let scheme = comps.scheme {
                 let portPart = comps.port.map { ":\($0)" } ?? ""
                 copy.endpointURL = "\(scheme)://\(host)\(portPart)/<redacted>"
             } else {
@@ -158,6 +188,7 @@ struct EventNotificationPayload: Equatable {
 enum EventNotificationError: LocalizedError {
     case invalidConfig(String)
     case serverStatus(Int, String?)
+    case smtpStatus(Int, String?)
     case network(String)
 
     var errorDescription: String? {
@@ -169,6 +200,11 @@ enum EventNotificationError: LocalizedError {
                 return "HTTP \(code): \(snippet)"
             }
             return "HTTP \(code)"
+        case .smtpStatus(let code, let snippet):
+            if let snippet = snippet, !snippet.isEmpty {
+                return "SMTP \(code): \(snippet)"
+            }
+            return "SMTP \(code)"
         case .network(let msg):
             return msg
         }
@@ -396,6 +432,9 @@ enum EventNotificationClient {
             req.httpBody = Data("\(payload.title)\n\(payload.body)".utf8)
             return .success(req)
 
+        case .email:
+            return .failure(.invalidConfig("Email channels use SMTP rather than HTTP requests."))
+
         case .webhook:
             guard let url = validHTTPURL(endpoint) else {
                 return .failure(.invalidConfig("Invalid Webhook URL (must start with http:// or https://)."))
@@ -460,10 +499,27 @@ enum EventNotificationClient {
             if let ok = json["ok"] as? Bool, !ok {
                 return (json["description"] as? String) ?? "Telegram API error"
             }
-        case .ntfy, .webhook:
+        case .ntfy, .email, .webhook:
             break
         }
         return nil
+    }
+
+    static func validateConfig(for channel: EventNotificationChannel) -> Result<Void, EventNotificationError> {
+        if channel.provider == .email {
+            return SMTPNotificationClient.parseConfig(for: channel).map { _ in () }
+        }
+        let probePayload = EventNotificationPayload(
+            event: "test",
+            title: "BLEUnlock",
+            body: "probe",
+            deviceName: "",
+            deviceID: "",
+            rssi: nil,
+            hostName: "Mac",
+            timestampISO8601: ""
+        )
+        return buildRequest(for: channel, payload: probePayload).map { _ in () }
     }
 
     static func send(
@@ -471,6 +527,24 @@ enum EventNotificationClient {
         payload: EventNotificationPayload,
         completion: @escaping (Result<Int, EventNotificationError>) -> Void
     ) {
+        if channel.provider == .email {
+            switch SMTPNotificationClient.parseConfig(for: channel) {
+            case .failure(let err):
+                DispatchQueue.main.async { completion(.failure(err)) }
+            case .success(let cfg):
+                let session = cfg.allowInsecureSSL ? insecureSession : strictSession
+                SMTPNotificationClient.send(
+                    config: cfg,
+                    session: session,
+                    subject: payload.title,
+                    body: payload.body,
+                    jpegAttachment: nil,
+                    completion: completion
+                )
+            }
+            return
+        }
+
         let req: URLRequest
         switch buildRequest(for: channel, payload: payload) {
         case .success(let built):
@@ -606,6 +680,30 @@ enum EventNotificationClient {
             }
             request = req
 
+        case .email:
+            // Keep email attachments within common 10 MiB raw size limit
+            guard jpegData.count <= 10_000_000 else { return false }
+            switch SMTPNotificationClient.parseConfig(for: channel) {
+            case .failure(let err):
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return true
+            case .success(let cfg):
+                let session = cfg.allowInsecureSSL ? insecureSession : strictSession
+                let firstLine = caption
+                    .components(separatedBy: .newlines)
+                    .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                    ?? "BLEUnlock Security Alert"
+                SMTPNotificationClient.send(
+                    config: cfg,
+                    session: session,
+                    subject: firstLine,
+                    body: caption,
+                    jpegAttachment: jpegData,
+                    completion: completion
+                )
+                return true
+            }
+
         default:
             return false
         }
@@ -634,6 +732,585 @@ enum EventNotificationClient {
             }
         }.resume()
         return true
+    }
+}
+
+// MARK: - Native SMTP Email Client (SMTPS / STARTTLS over URLSessionStreamTask)
+
+enum SMTPSecurityMode: String, Codable, CaseIterable, Equatable {
+    case auto
+    case ssl
+    case starttls
+    case none
+}
+
+struct SMTPConfig: Equatable {
+    let host: String
+    let port: Int
+    let security: SMTPSecurityMode
+    let username: String
+    let password: String
+    let fromAddress: String
+    let recipients: [String]
+    let allowInsecureSSL: Bool
+}
+
+struct SMTPResponse: Equatable {
+    let code: Int
+    let lines: [String]
+
+    var summary: String {
+        lines.last ?? "SMTP \(code)"
+    }
+}
+
+enum SMTPNotificationClient {
+    private static let queue = DispatchQueue(label: "com.bleunlock.smtp", qos: .utility)
+
+    private static let rfc2822DateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone.current
+        df.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        return df
+    }()
+
+    static func containsHeaderBreak(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0 == "\r" || $0 == "\n" || $0.value == 0 }
+    }
+
+    static func isValidEmailAddress(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.count <= 254, !containsHeaderBreak(s) else { return false }
+        let forbidden = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>,;\"()"))
+        guard s.rangeOfCharacter(from: forbidden) == nil else { return false }
+        let parts = s.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty, local.count <= 64,
+              !domain.isEmpty, domain.contains("."),
+              !domain.hasPrefix("."), !domain.hasSuffix(".") else {
+            return false
+        }
+        return true
+    }
+
+    static func parseConfig(for channel: EventNotificationChannel) -> Result<SMTPConfig, EventNotificationError> {
+        let rawEndpoint = channel.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawEndpoint.isEmpty else {
+            return .failure(.invalidConfig("SMTP server address is required (e.g. smtp.qq.com:465)."))
+        }
+        guard !containsHeaderBreak(rawEndpoint) else {
+            return .failure(.invalidConfig("Invalid characters in SMTP server address."))
+        }
+
+        let explicitScheme: String?
+        let urlString: String
+        if rawEndpoint.contains("://") {
+            urlString = rawEndpoint
+            explicitScheme = URL(string: rawEndpoint)?.scheme?.lowercased()
+            if let s = explicitScheme, s != "smtp", s != "smtps" {
+                return .failure(.invalidConfig("SMTP server URL scheme must be smtp:// or smtps://."))
+            }
+        } else {
+            explicitScheme = nil
+            urlString = "smtp://\(rawEndpoint)"
+        }
+
+        guard let comps = URLComponents(string: urlString),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty,
+              !containsHeaderBreak(host) else {
+            return .failure(.invalidConfig("Invalid SMTP server address (e.g. smtp.qq.com:465)."))
+        }
+
+        let rawSec = channel.smtpSecurity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let configuredMode = SMTPSecurityMode(rawValue: rawSec) ?? .auto
+
+        let port: Int
+        if let p = comps.port {
+            guard (1...65535).contains(p) else {
+                return .failure(.invalidConfig("Invalid SMTP port number."))
+            }
+            port = p
+        } else if explicitScheme == "smtps" {
+            port = 465
+        } else {
+            switch configuredMode {
+            case .auto, .ssl: port = 465
+            case .starttls: port = 587
+            case .none: port = 25
+            }
+        }
+
+        let resolvedSecurity: SMTPSecurityMode
+        switch configuredMode {
+        case .auto:
+            if explicitScheme == "smtps" || port == 465 {
+                resolvedSecurity = .ssl
+            } else {
+                resolvedSecurity = .starttls
+            }
+        case .ssl, .starttls, .none:
+            resolvedSecurity = configuredMode
+        }
+
+        let username = channel.smtpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = channel.tokenOrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customFrom = channel.smtpFromAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsHeaderBreak(username), !containsHeaderBreak(password), !containsHeaderBreak(customFrom) else {
+            return .failure(.invalidConfig("Invalid control characters in SMTP account fields."))
+        }
+
+        if !username.isEmpty && password.isEmpty {
+            return .failure(.invalidConfig("SMTP password or app-specific authorization code is required."))
+        }
+        if username.isEmpty && !password.isEmpty {
+            return .failure(.invalidConfig("SMTP account / username is required when a password is set."))
+        }
+
+        let fromAddress = customFrom.isEmpty ? username : customFrom
+        guard isValidEmailAddress(fromAddress) else {
+            return .failure(.invalidConfig("Please enter a valid sender email address."))
+        }
+
+        let rawTargets = channel.chatIDOrTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recipients: [String]
+        if rawTargets.isEmpty {
+            recipients = [fromAddress]
+        } else {
+            let separators = CharacterSet(charactersIn: ",;，；\n\r\t ")
+            let parsed = rawTargets
+                .components(separatedBy: separators)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !parsed.isEmpty else {
+                return .failure(.invalidConfig("Please enter at least one valid recipient email address."))
+            }
+            for addr in parsed {
+                guard isValidEmailAddress(addr) else {
+                    return .failure(.invalidConfig("Invalid recipient email address: \(addr)"))
+                }
+            }
+            recipients = parsed
+        }
+
+        return .success(SMTPConfig(
+            host: host,
+            port: port,
+            security: resolvedSecurity,
+            username: username,
+            password: password,
+            fromAddress: fromAddress,
+            recipients: recipients,
+            allowInsecureSSL: channel.allowInsecureSSL
+        ))
+    }
+
+    static func encodeRFC2047Header(_ text: String) -> String {
+        let sanitized = text
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        if sanitized.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 32 && $0.value <= 126 }) {
+            return sanitized
+        }
+        let b64 = Data(sanitized.utf8).base64EncodedString()
+        return "=?UTF-8?B?\(b64)?="
+    }
+
+    private static func wrapBase64(_ data: Data) -> String {
+        let raw = data.base64EncodedString()
+        guard raw.count > 76 else { return raw }
+        var lines: [Substring] = []
+        lines.reserveCapacity((raw.count / 76) + 1)
+        var idx = raw.startIndex
+        while idx < raw.endIndex {
+            let next = raw.index(idx, offsetBy: 76, limitedBy: raw.endIndex) ?? raw.endIndex
+            lines.append(raw[idx..<next])
+            idx = next
+        }
+        return lines.joined(separator: "\r\n")
+    }
+
+    static func dotStuff(_ rawCRLF: String) -> String {
+        let normalized = rawCRLF
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        let stuffed = lines.map { line -> String in
+            line.hasPrefix(".") ? ".\(line)" : String(line)
+        }
+        return stuffed.joined(separator: "\r\n") + "\r\n.\r\n"
+    }
+
+    static func buildMIMEMessage(
+        from: String,
+        recipients: [String],
+        subject: String,
+        body: String,
+        jpegAttachment: Data?,
+        date: Date = Date()
+    ) -> Data {
+        let dateHeader = queue.sync { rfc2822DateFormatter.string(from: date) }
+        let msgID = "<\(UUID().uuidString.lowercased())@bleunlock.local>"
+        let toHeader = recipients.map { "<\($0)>" }.joined(separator: ", ")
+        let encodedSubject = encodeRFC2047Header(subject)
+        let bodyBase64 = wrapBase64(Data(body.utf8))
+
+        var message = ""
+        message += "From: BLEUnlock <\(from)>\r\n"
+        message += "To: \(toHeader)\r\n"
+        message += "Subject: \(encodedSubject)\r\n"
+        message += "Date: \(dateHeader)\r\n"
+        message += "Message-ID: \(msgID)\r\n"
+        message += "MIME-Version: 1.0\r\n"
+
+        if let jpeg = jpegAttachment, !jpeg.isEmpty {
+            let boundary = "BLEUnlock-MIME-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            message += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n\r\n"
+            message += "--\(boundary)\r\n"
+            message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
+            message += "Content-Transfer-Encoding: base64\r\n\r\n"
+            message += bodyBase64 + "\r\n\r\n"
+            message += "--\(boundary)\r\n"
+            message += "Content-Type: image/jpeg; name=\"intruder.jpg\"\r\n"
+            message += "Content-Disposition: attachment; filename=\"intruder.jpg\"\r\n"
+            message += "Content-Transfer-Encoding: base64\r\n\r\n"
+            message += wrapBase64(jpeg) + "\r\n\r\n"
+            message += "--\(boundary)--\r\n"
+        } else {
+            message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n"
+            message += "Content-Transfer-Encoding: base64\r\n\r\n"
+            message += bodyBase64 + "\r\n"
+        }
+
+        return Data(dotStuff(message).utf8)
+    }
+
+    static func parseCompleteSMTPResponse(from buffer: inout Data) -> SMTPResponse? {
+        var offset = buffer.startIndex
+        var collectedLines: [String] = []
+
+        while offset < buffer.endIndex {
+            guard let nlIndex = buffer[offset...].firstIndex(of: 0x0A) else {
+                return nil
+            }
+            var lineEnd = nlIndex
+            if lineEnd > offset && buffer[buffer.index(before: lineEnd)] == 0x0D {
+                lineEnd = buffer.index(before: lineEnd)
+            }
+            let lineData = buffer[offset..<lineEnd]
+            let lineStr = String(data: lineData, encoding: .utf8) ?? String(decoding: lineData, as: UTF8.self)
+            collectedLines.append(lineStr)
+            offset = buffer.index(after: nlIndex)
+
+            let bytes = Array(lineStr.utf8)
+            if bytes.count >= 3,
+               bytes[0] >= 0x30 && bytes[0] <= 0x39,
+               bytes[1] >= 0x30 && bytes[1] <= 0x39,
+               bytes[2] >= 0x30 && bytes[2] <= 0x39 {
+                let sep: UInt8 = bytes.count >= 4 ? bytes[3] : 0x20
+                if sep == 0x20 {
+                    let code = Int(bytes[0] - 0x30) * 100 + Int(bytes[1] - 0x30) * 10 + Int(bytes[2] - 0x30)
+                    buffer.removeSubrange(buffer.startIndex..<offset)
+                    return SMTPResponse(code: code, lines: collectedLines)
+                }
+            }
+        }
+        return nil
+    }
+
+    static func supportedAuthMechanisms(from ehloLines: [String]) -> Set<String> {
+        var result: Set<String> = []
+        for raw in ehloLines {
+            let trimmed = raw.count > 4 ? String(raw.dropFirst(4)) : raw
+            let upper = trimmed.uppercased()
+            if upper.hasPrefix("AUTH ") || upper.hasPrefix("AUTH=") {
+                let rest = upper.dropFirst(5)
+                for token in rest.split(whereSeparator: { $0 == " " || $0 == "=" || $0 == "\t" }) {
+                    result.insert(String(token))
+                }
+            }
+        }
+        return result
+    }
+
+    static func send(
+        config: SMTPConfig,
+        session: URLSession,
+        subject: String,
+        body: String,
+        jpegAttachment: Data?,
+        completion: @escaping (Result<Int, EventNotificationError>) -> Void
+    ) {
+        let mimePayload = buildMIMEMessage(
+            from: config.fromAddress,
+            recipients: config.recipients,
+            subject: subject,
+            body: body,
+            jpegAttachment: jpegAttachment
+        )
+        let runner = SMTPSessionRunner(
+            config: config,
+            session: session,
+            mimePayload: mimePayload,
+            completion: completion
+        )
+        runner.start()
+    }
+
+    private final class SMTPSessionRunner {
+        private let config: SMTPConfig
+        private let task: URLSessionStreamTask
+        private let mimePayload: Data
+        private let completion: (Result<Int, EventNotificationError>) -> Void
+        private let ioQueue = DispatchQueue(label: "com.bleunlock.smtp.session", qos: .utility)
+        private var readBuffer = Data()
+        private var finished = false
+        private var retainedSelf: SMTPSessionRunner?
+        private let stepTimeout: TimeInterval = 15
+
+        init(
+            config: SMTPConfig,
+            session: URLSession,
+            mimePayload: Data,
+            completion: @escaping (Result<Int, EventNotificationError>) -> Void
+        ) {
+            self.config = config
+            self.task = session.streamTask(withHostName: config.host, port: config.port)
+            self.mimePayload = mimePayload
+            self.completion = completion
+        }
+
+        func start() {
+            retainedSelf = self
+            if config.security == .ssl {
+                task.startSecureConnection()
+            }
+            task.resume()
+            readResponse { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 220 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                self.sendEHLO(upgradedTLS: self.config.security == .ssl)
+            }
+        }
+
+        private func finish(_ result: Result<Int, EventNotificationError>) {
+            ioQueue.async {
+                guard !self.finished else { return }
+                self.finished = true
+                self.task.closeRead()
+                self.task.closeWrite()
+                self.task.cancel()
+                let cb = self.completion
+                self.retainedSelf = nil
+                DispatchQueue.main.async { cb(result) }
+            }
+        }
+
+        private func fail(_ error: EventNotificationError) {
+            finish(.failure(error))
+        }
+
+        private func writeData(_ data: Data, then: @escaping () -> Void) {
+            task.write(data, timeout: stepTimeout) { [weak self] error in
+                guard let self = self else { return }
+                self.ioQueue.async {
+                    guard !self.finished else { return }
+                    if let error = error {
+                        let msg = WebDAVClient.describeNetworkError(error, allowInsecureSSL: self.config.allowInsecureSSL)
+                        self.fail(.network(msg))
+                        return
+                    }
+                    then()
+                }
+            }
+        }
+
+        private func sendCommand(_ command: String, then: @escaping (SMTPResponse) -> Void) {
+            writeData(Data((command + "\r\n").utf8)) { [weak self] in
+                self?.readResponse(then: then)
+            }
+        }
+
+        private func readResponse(then: @escaping (SMTPResponse) -> Void) {
+            ioQueue.async {
+                guard !self.finished else { return }
+                if let existing = SMTPNotificationClient.parseCompleteSMTPResponse(from: &self.readBuffer) {
+                    then(existing)
+                    return
+                }
+                self.readMore(then: then)
+            }
+        }
+
+        private func readMore(then: @escaping (SMTPResponse) -> Void) {
+            task.readData(ofMinLength: 1, maxLength: 4096, timeout: stepTimeout) { [weak self] data, eof, error in
+                guard let self = self else { return }
+                self.ioQueue.async {
+                    guard !self.finished else { return }
+                    if let error = error {
+                        let msg = WebDAVClient.describeNetworkError(error, allowInsecureSSL: self.config.allowInsecureSSL)
+                        self.fail(.network(msg))
+                        return
+                    }
+                    if let chunk = data, !chunk.isEmpty {
+                        if self.readBuffer.count + chunk.count > 65_536 {
+                            self.fail(.network("SMTP server response exceeded 64 KB limit."))
+                            return
+                        }
+                        self.readBuffer.append(chunk)
+                        if let parsed = SMTPNotificationClient.parseCompleteSMTPResponse(from: &self.readBuffer) {
+                            then(parsed)
+                            return
+                        }
+                    }
+                    if eof {
+                        self.fail(.network("SMTP connection closed unexpectedly by server."))
+                        return
+                    }
+                    self.readMore(then: then)
+                }
+            }
+        }
+
+        private func sendEHLO(upgradedTLS: Bool) {
+            sendCommand("EHLO bleunlock.local") { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 250 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                if self.config.security == .starttls && !upgradedTLS {
+                    self.sendCommand("STARTTLS") { [weak self] tlsResp in
+                        guard let self = self else { return }
+                        guard tlsResp.code == 220 else {
+                            self.fail(.smtpStatus(tlsResp.code, tlsResp.summary))
+                            return
+                        }
+                        self.task.startSecureConnection()
+                        self.sendEHLO(upgradedTLS: true)
+                    }
+                    return
+                }
+
+                let mechanisms = SMTPNotificationClient.supportedAuthMechanisms(from: resp.lines)
+                self.authenticateIfNeeded(mechanisms: mechanisms)
+            }
+        }
+
+        private func authenticateIfNeeded(mechanisms: Set<String>) {
+            guard !config.username.isEmpty else {
+                sendMailFrom()
+                return
+            }
+            if mechanisms.contains("LOGIN") && !mechanisms.contains("PLAIN") {
+                authenticateWithLOGIN()
+            } else {
+                authenticateWithPLAIN(allowLoginFallback: true)
+            }
+        }
+
+        private func authenticateWithPLAIN(allowLoginFallback: Bool) {
+            var tokenData = Data()
+            tokenData.append(0)
+            tokenData.append(Data(config.username.utf8))
+            tokenData.append(0)
+            tokenData.append(Data(config.password.utf8))
+            let b64 = tokenData.base64EncodedString()
+            sendCommand("AUTH PLAIN \(b64)") { [weak self] resp in
+                guard let self = self else { return }
+                if resp.code == 235 {
+                    self.sendMailFrom()
+                } else if allowLoginFallback && (resp.code == 500 || resp.code == 502 || resp.code == 504) {
+                    self.authenticateWithLOGIN()
+                } else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                }
+            }
+        }
+
+        private func authenticateWithLOGIN() {
+            sendCommand("AUTH LOGIN") { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 334 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                let userB64 = Data(self.config.username.utf8).base64EncodedString()
+                self.sendCommand(userB64) { [weak self] userResp in
+                    guard let self = self else { return }
+                    guard userResp.code == 334 else {
+                        self.fail(.smtpStatus(userResp.code, userResp.summary))
+                        return
+                    }
+                    let passB64 = Data(self.config.password.utf8).base64EncodedString()
+                    self.sendCommand(passB64) { [weak self] passResp in
+                        guard let self = self else { return }
+                        guard passResp.code == 235 else {
+                            self.fail(.smtpStatus(passResp.code, passResp.summary))
+                            return
+                        }
+                        self.sendMailFrom()
+                    }
+                }
+            }
+        }
+
+        private func sendMailFrom() {
+            sendCommand("MAIL FROM:<\(config.fromAddress)>") { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 250 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                self.sendNextRecipient(index: 0)
+            }
+        }
+
+        private func sendNextRecipient(index: Int) {
+            guard index < config.recipients.count else {
+                sendDataStage()
+                return
+            }
+            let rcpt = config.recipients[index]
+            sendCommand("RCPT TO:<\(rcpt)>") { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 250 || resp.code == 251 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                self.sendNextRecipient(index: index + 1)
+            }
+        }
+
+        private func sendDataStage() {
+            sendCommand("DATA") { [weak self] resp in
+                guard let self = self else { return }
+                guard resp.code == 354 else {
+                    self.fail(.smtpStatus(resp.code, resp.summary))
+                    return
+                }
+                self.writeData(self.mimePayload) { [weak self] in
+                    self?.readResponse { [weak self] doneResp in
+                        guard let self = self else { return }
+                        guard doneResp.code == 250 else {
+                            self.fail(.smtpStatus(doneResp.code, doneResp.summary))
+                            return
+                        }
+                        let quitData = Data("QUIT\r\n".utf8)
+                        self.task.write(quitData, timeout: 3) { _ in
+                            self.finish(.success(doneResp.code))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

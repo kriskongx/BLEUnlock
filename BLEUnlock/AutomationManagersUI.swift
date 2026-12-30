@@ -961,6 +961,7 @@ struct EventNotificationsManagerView: View {
         case .wecom: return t("ui_notif_provider_wecom")
         case .pushdeer: return "PushDeer"
         case .ntfy: return "ntfy"
+        case .email: return t("ui_notif_provider_email")
         case .webhook: return t("ui_notif_provider_webhook")
         }
     }
@@ -972,6 +973,7 @@ struct EventNotificationsManagerView: View {
         case .feishu, .dingtalk, .wecom: return "Webhook URL"
         case .pushdeer: return t("ui_notif_field_server_url")
         case .ntfy: return t("ui_notif_field_ntfy_url")
+        case .email: return t("ui_notif_field_smtp_server")
         case .webhook: return "Webhook URL"
         }
     }
@@ -985,6 +987,7 @@ struct EventNotificationsManagerView: View {
         case .wecom: return "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
         case .pushdeer: return "https://api2.pushdeer.com/message/push"
         case .ntfy: return "https://ntfy.sh/bleunlock-alerts"
+        case .email: return "smtp.qq.com:465"
         case .webhook: return "https://example.com/api/bleunlock-hook"
         }
     }
@@ -1003,6 +1006,8 @@ struct EventNotificationsManagerView: View {
             return ("PushKey", "PDUxxxxxxxxxxxxxxxxxxxxxxxx")
         case .ntfy:
             return ("Token", t("ui_notif_field_optional_token"))
+        case .email:
+            return (t("ui_notif_field_smtp_pass"), t("ui_notif_field_smtp_pass_ph"))
         case .webhook:
             return ("Auth Token", t("ui_notif_field_optional_token"))
         case .wecom:
@@ -1016,6 +1021,8 @@ struct EventNotificationsManagerView: View {
             return (t("ui_notif_field_bark_group"), "BLEUnlock")
         case .telegram:
             return ("Chat ID", "123456789")
+        case .email:
+            return (t("ui_notif_field_smtp_to"), t("ui_notif_field_smtp_to_ph"))
         default:
             return nil
         }
@@ -1052,16 +1059,14 @@ struct EventNotificationsManagerView: View {
                 .help(t("ui_event_notif_enable"))
 
                 if editingChannel == nil {
-                    Menu {
-                        ForEach(sortedProviders) { provider in
-                            Button(action: { beginCreating(provider: provider) }) {
-                                Label(providerDisplayName(provider), systemImage: provider.symbolName)
-                            }
-                        }
-                    } label: {
-                        Label(t("ui_notif_add_channel"), systemImage: "plus")
-                    }
-                    .controlSize(.small)
+                    NotificationProviderMenuButton(
+                        providers: sortedProviders,
+                        titleProvider: { providerDisplayName($0) },
+                        pullsDownTitle: t("ui_notif_add_channel"),
+                        pullsDownSymbol: "plus",
+                        selected: nil,
+                        onSelect: { beginCreating(provider: $0) }
+                    )
                     .fixedSize()
                 }
             }
@@ -1115,7 +1120,7 @@ struct EventNotificationsManagerView: View {
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 8) {
-                        let quickProviders: [NotificationProviderKind] = [.bark, .feishu, .wecom, .telegram, .webhook].sorted { a, b in
+                        let quickProviders: [NotificationProviderKind] = [.bark, .email, .feishu, .wecom, .telegram, .webhook].sorted { a, b in
                             let wa = displayWidth(providerDisplayName(a))
                             let wb = displayWidth(providerDisplayName(b))
                             if wa != wb { return wa < wb }
@@ -1212,7 +1217,21 @@ struct EventNotificationsManagerView: View {
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
-                    if !channel.endpointURL.isEmpty {
+                    if channel.provider == .email {
+                        let recipient = channel.chatIDOrTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let fallbackFrom = channel.smtpFromAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? channel.smtpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : channel.smtpFromAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let targetSummary = recipient.isEmpty ? fallbackFrom : recipient
+                        let subtitle = [channel.endpointURL, targetSummary].filter { !$0.isEmpty }.joined(separator: " → ")
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 10.5).monospaced())
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    } else if !channel.endpointURL.isEmpty {
                         Text(channel.endpointURL)
                             .font(.system(size: 10.5).monospaced())
                             .foregroundColor(.secondary)
@@ -1304,9 +1323,13 @@ struct EventNotificationsManagerView: View {
                     Text(isCreatingNew ? t("ui_notif_editor_new_title") : t("ui_notif_editor_edit_title"))
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Picker("", selection: Binding(
-                        get: { draft.provider },
-                        set: { newProvider in
+                    NotificationProviderMenuButton(
+                        providers: sortedProviders,
+                        titleProvider: { providerDisplayName($0) },
+                        pullsDownTitle: nil,
+                        pullsDownSymbol: nil,
+                        selected: draft.provider,
+                        onSelect: { newProvider in
                             var copy = draft
                             let oldDefault = providerDisplayName(copy.provider)
                             let oldURL = copy.provider.defaultEndpointURL
@@ -1320,13 +1343,8 @@ struct EventNotificationsManagerView: View {
                             editingChannel = copy
                             editorTestResult = nil
                         }
-                    )) {
-                        ForEach(sortedProviders) { p in
-                            Text(providerDisplayName(p)).tag(p)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: AppPickerWidth.standard)
+                    )
+                    .frame(width: 160)
                 }
 
                 VStack(spacing: 0) {
@@ -1340,6 +1358,63 @@ struct EventNotificationsManagerView: View {
                         TextField(endpointPlaceholder(for: draft.provider), text: draftBinding.endpointURL)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12).monospaced())
+                    }
+                    if draft.provider == .email {
+                        HStack(spacing: 5) {
+                            Text(t("ui_notif_smtp_presets"))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .frame(width: 88, alignment: .leading)
+                            let presets: [(label: String, host: String, sec: String)] = [
+                                ("QQ", "smtp.qq.com:465", "ssl"),
+                                ("163", "smtp.163.com:465", "ssl"),
+                                ("Gmail", "smtp.gmail.com:587", "starttls"),
+                                ("iCloud", "smtp.mail.me.com:587", "starttls"),
+                                ("Outlook", "smtp.office365.com:587", "starttls")
+                            ]
+                            ForEach(presets, id: \.label) { preset in
+                                Button(action: {
+                                    var copy = draft
+                                    copy.endpointURL = preset.host
+                                    copy.smtpSecurity = preset.sec
+                                    editingChannel = copy
+                                }) {
+                                    Text(preset.label)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundColor(draft.endpointURL.caseInsensitiveCompare(preset.host) == .orderedSame ? .accentColor : .secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(draft.endpointURL.caseInsensitiveCompare(preset.host) == .orderedSame
+                                                      ? Color.accentColor.opacity(0.14)
+                                                      : Color.primary.opacity(0.06))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                        SettingsRowDivider()
+                        editorRow(label: t("ui_notif_field_smtp_security")) {
+                            Picker("", selection: draftBinding.smtpSecurity) {
+                                Text(t("ui_notif_smtp_sec_auto")).tag("auto")
+                                Text("SSL/TLS (465)").tag("ssl")
+                                Text("STARTTLS (587)").tag("starttls")
+                                Text(t("ui_notif_smtp_sec_none")).tag("none")
+                            }
+                            .labelsHidden()
+                            .frame(width: 170)
+                            Spacer()
+                        }
+                        SettingsRowDivider()
+                        editorRow(label: t("ui_notif_field_smtp_user")) {
+                            TextField("you@example.com", text: draftBinding.smtpUsername)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12).monospaced())
+                        }
                     }
                     if let tok = tokenFieldMeta(for: draft.provider) {
                         SettingsRowDivider()
@@ -1372,6 +1447,14 @@ struct EventNotificationsManagerView: View {
                             TextField(tgt.placeholder, text: draftBinding.chatIDOrTarget)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12))
+                        }
+                    }
+                    if draft.provider == .email {
+                        SettingsRowDivider()
+                        editorRow(label: t("ui_notif_field_smtp_from")) {
+                            TextField(t("ui_notif_field_smtp_from_ph"), text: draftBinding.smtpFromAddress)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12).monospaced())
                         }
                     }
                     if draft.provider == .bark {
@@ -1497,19 +1580,11 @@ struct EventNotificationsManagerView: View {
                         toSave.chatIDOrTarget = toSave.chatIDOrTarget.trimmingCharacters(in: .whitespacesAndNewlines)
                         toSave.barkSound = toSave.barkSound.trimmingCharacters(in: .whitespacesAndNewlines)
                         toSave.barkIcon = toSave.barkIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                        toSave.smtpUsername = toSave.smtpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                        toSave.smtpFromAddress = toSave.smtpFromAddress.trimmingCharacters(in: .whitespacesAndNewlines)
 
                         // Validate channel configuration before saving
-                        let probePayload = EventNotificationPayload(
-                            event: "test",
-                            title: "BLEUnlock",
-                            body: "probe",
-                            deviceName: "",
-                            deviceID: "",
-                            rssi: nil,
-                            hostName: "Mac",
-                            timestampISO8601: ""
-                        )
-                        if case .failure(let err) = EventNotificationClient.buildRequest(for: toSave, payload: probePayload) {
+                        if case .failure(let err) = EventNotificationClient.validateConfig(for: toSave) {
                             editorTestResult = (false, err.localizedDescription)
                             return
                         }
@@ -1825,10 +1900,104 @@ struct EventNotificationsManagerView: View {
             editorTesting = false
             switch result {
             case .success(let code):
-                editorTestResult = (true, String(format: t("ui_notif_test_ok"), code))
+                let key = draft.provider == .email ? "ui_notif_test_ok_smtp" : "ui_notif_test_ok"
+                editorTestResult = (true, String(format: t(key), code))
             case .failure(let err):
                 editorTestResult = (false, err.localizedDescription)
             }
+        }
+    }
+}
+
+/// Native AppKit `NSPopUpButton` wrapper that reliably renders SF Symbol icons
+/// on every menu item across all macOS 12+ versions (where SwiftUI `Menu` strips `Label` icons).
+private struct NotificationProviderMenuButton: NSViewRepresentable {
+    let providers: [NotificationProviderKind]
+    let titleProvider: (NotificationProviderKind) -> String
+    let pullsDownTitle: String?
+    let pullsDownSymbol: String?
+    let selected: NotificationProviderKind?
+    let onSelect: (NotificationProviderKind) -> Void
+
+    final class Coordinator: NSObject {
+        var onSelect: (NotificationProviderKind) -> Void
+        var cachedSignature: [String] = []
+
+        init(onSelect: @escaping (NotificationProviderKind) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        @objc func didSelectItem(_ sender: NSPopUpButton) {
+            guard let item = sender.selectedItem,
+                  let provider = item.representedObject as? NotificationProviderKind else {
+                return
+            }
+            onSelect(provider)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let pullsDown = (pullsDownTitle != nil)
+        let button = NSPopUpButton(frame: .zero, pullsDown: pullsDown)
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.didSelectItem(_:))
+        button.setContentHuggingPriority(.required, for: .vertical)
+        if pullsDown {
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        rebuildMenuIfNeeded(button, coordinator: context.coordinator)
+        return button
+    }
+
+    func updateNSView(_ nsView: NSPopUpButton, context: Context) {
+        context.coordinator.onSelect = onSelect
+        rebuildMenuIfNeeded(nsView, coordinator: context.coordinator)
+        if let selected, pullsDownTitle == nil {
+            if let idx = nsView.itemArray.firstIndex(where: { ($0.representedObject as? NotificationProviderKind) == selected }),
+               nsView.indexOfSelectedItem != idx {
+                nsView.selectItem(at: idx)
+            }
+        }
+    }
+
+    private func symbolImage(_ name: String, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        let img = base.withSymbolConfiguration(cfg) ?? base
+        img.isTemplate = true
+        return img
+    }
+
+    private func rebuildMenuIfNeeded(_ button: NSPopUpButton, coordinator: Coordinator) {
+        let signature = [pullsDownTitle ?? "", pullsDownSymbol ?? ""] + providers.map { "\($0.rawValue):\(titleProvider($0))" }
+        guard coordinator.cachedSignature != signature else { return }
+        coordinator.cachedSignature = signature
+
+        let menu = NSMenu()
+        if let title = pullsDownTitle {
+            let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            if let sym = pullsDownSymbol {
+                header.image = symbolImage(sym, pointSize: 11, weight: .medium)
+            }
+            menu.addItem(header)
+        }
+        for provider in providers {
+            let item = NSMenuItem(title: titleProvider(provider), action: nil, keyEquivalent: "")
+            item.representedObject = provider
+            item.image = symbolImage(provider.symbolName, pointSize: 13, weight: .regular)
+            menu.addItem(item)
+        }
+        button.menu = menu
+        if let selected, pullsDownTitle == nil,
+           let idx = button.itemArray.firstIndex(where: { ($0.representedObject as? NotificationProviderKind) == selected }) {
+            button.selectItem(at: idx)
         }
     }
 }

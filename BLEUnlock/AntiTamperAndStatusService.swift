@@ -624,7 +624,8 @@ extension AppDelegate {
                 let now = Date()
                 switch result {
                 case .success(let code):
-                    AppLogger.shared.log(.system, "入侵抓拍照片已推送至「\(channel.name)」（HTTP \(code)）")
+                    let proto = channel.provider == .email ? "SMTP" : "HTTP"
+                    AppLogger.shared.log(.system, "入侵抓拍照片已推送至「\(channel.name)」（\(proto) \(code)）")
                     self.insertNotificationDeliveryRecord(NotificationDeliveryRecord(
                         channelId: channel.id,
                         channelName: channel.effectiveDisplayName,
@@ -634,7 +635,7 @@ extension AppDelegate {
                         body: caption,
                         date: now,
                         succeeded: true,
-                        statusMessage: "HTTP \(code)"
+                        statusMessage: "\(proto) \(code)"
                     ))
                 case .failure(let err):
                     AppLogger.shared.log(.system, "入侵抓拍照片推送失败「\(channel.name)」：\(err.localizedDescription)")

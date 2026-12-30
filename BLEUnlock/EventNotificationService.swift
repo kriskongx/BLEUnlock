@@ -327,8 +327,9 @@ extension AppDelegate {
             guard let self = self else { return }
             switch result {
             case .success(let code):
-                let statusMsg = "HTTP \(code) (\(payload.event))"
-                AppLogger.shared.log(.system, "事件通知发送成功：\(name)（事件=\(payload.event), HTTP \(code)）")
+                let proto = channel.provider == .email ? "SMTP" : "HTTP"
+                let statusMsg = "\(proto) \(code) (\(payload.event))"
+                AppLogger.shared.log(.system, "事件通知发送成功：\(name)（事件=\(payload.event), \(proto) \(code)）")
                 self.notificationLastStatuses[channel.id] = (true, statusMsg)
                 self.insertNotificationDeliveryRecord(NotificationDeliveryRecord(
                     channelId: channel.id,

@@ -1017,6 +1017,123 @@ struct FeatureTests {
             expect(false, "BackupCrypto.decrypt threw unexpected error for short MAC: \(error)")
         }
 
+        // 43. Email (SMTP) notification config, MIME builder, response parser & redaction
+        let qqEmail = EventNotificationChannel(
+            name: "My QQ Mail",
+            provider: .email,
+            endpointURL: "smtp.qq.com:465",
+            tokenOrKey: "authcode123",
+            chatIDOrTarget: "",
+            smtpUsername: "alice@qq.com",
+            smtpSecurity: "auto"
+        )
+        if case .success(let parsedQQ) = SMTPNotificationClient.parseConfig(for: qqEmail) {
+            expect(parsedQQ.host == "smtp.qq.com" && parsedQQ.port == 465 && parsedQQ.security == .ssl,
+                   "Port 465 with auto security must resolve to implicit SSL")
+            expect(parsedQQ.fromAddress == "alice@qq.com" && parsedQQ.recipients == ["alice@qq.com"],
+                   "Empty recipient should default to sender email address")
+        } else {
+            expect(false, "Valid QQ SMTP channel should parse cleanly")
+        }
+
+        let gmailMulti = EventNotificationChannel(
+            name: "Gmail",
+            provider: .email,
+            endpointURL: "smtp.gmail.com:587",
+            tokenOrKey: "app-pass",
+            chatIDOrTarget: "bob@example.com，carol@example.com; dave@example.com",
+            smtpUsername: "apikey",
+            smtpFromAddress: "alerts@mydomain.com",
+            smtpSecurity: "auto"
+        )
+        if case .success(let parsedGmail) = SMTPNotificationClient.parseConfig(for: gmailMulti) {
+            expect(parsedGmail.port == 587 && parsedGmail.security == .starttls,
+                   "Port 587 with auto security must resolve to STARTTLS")
+            expect(parsedGmail.fromAddress == "alerts@mydomain.com" && parsedGmail.recipients == ["bob@example.com", "carol@example.com", "dave@example.com"],
+                   "Custom From address and multi-separator recipients must parse cleanly")
+        } else {
+            expect(false, "Valid Gmail multi-recipient channel should parse cleanly")
+        }
+
+        let injectedEmail = EventNotificationChannel(
+            name: "Bad",
+            provider: .email,
+            endpointURL: "smtp.qq.com:465",
+            tokenOrKey: "pass",
+            chatIDOrTarget: "ok@example.com\r\nRCPT TO:<evil@example.com>",
+            smtpUsername: "alice@qq.com"
+        )
+        if case .failure = SMTPNotificationClient.parseConfig(for: injectedEmail) {
+            expect(true, "SMTP config parser rejected CR/LF header injection in recipient")
+        } else {
+            expect(false, "SMTP config parser must reject CR/LF injection")
+        }
+
+        let missingPassEmail = EventNotificationChannel(
+            name: "NoPass",
+            provider: .email,
+            endpointURL: "smtp.qq.com:465",
+            tokenOrKey: "",
+            smtpUsername: "alice@qq.com"
+        )
+        if case .failure = EventNotificationClient.validateConfig(for: missingPassEmail) {
+            expect(true, "SMTP config parser rejected username without password")
+        } else {
+            expect(false, "SMTP config parser must reject missing password when username is provided")
+        }
+
+        let mimePlain = String(
+            data: SMTPNotificationClient.buildMIMEMessage(
+                from: "alice@qq.com",
+                recipients: ["bob@example.com"],
+                subject: "BLEUnlock · 离开锁屏",
+                body: "Mac locked\n.dot-line",
+                jpegAttachment: nil
+            ),
+            encoding: .utf8
+        )!
+        expect(mimePlain.contains("Subject: =?UTF-8?B?"), "Non-ASCII Subject must use RFC 2047 UTF-8 Base64 encoding")
+        expect(mimePlain.hasSuffix("\r\n.\r\n"), "SMTP MIME payload must end with CRLF dot CRLF terminator")
+        expect(SMTPNotificationClient.dotStuff("hello\n.world").contains("\r\n..world\r\n.\r\n"),
+               "SMTP dot-stuffing must escape leading dots")
+
+        let fakeJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let mimePhoto = String(
+            data: SMTPNotificationClient.buildMIMEMessage(
+                from: "alice@qq.com",
+                recipients: ["bob@example.com"],
+                subject: "Intruder Alert",
+                body: "Snapshot attached",
+                jpegAttachment: fakeJPEG
+            ),
+            encoding: .utf8
+        )!
+        expect(mimePhoto.contains("Content-Type: multipart/mixed;") &&
+               mimePhoto.contains("Content-Disposition: attachment; filename=\"intruder.jpg\""),
+               "Email with JPEG attachment must build multipart/mixed MIME message")
+
+        var smtpBuf = Data("250-smtp.example.com\r\n250-STARTTLS\r\n250 AUTH PLAIN LOGIN\r\n".utf8)
+        let ehloResp = SMTPNotificationClient.parseCompleteSMTPResponse(from: &smtpBuf)
+        expect(ehloResp?.code == 250 && ehloResp?.lines.count == 3 && smtpBuf.isEmpty,
+               "Multi-line SMTP response parser must collect continuation lines and consume buffer")
+        let mechs = SMTPNotificationClient.supportedAuthMechanisms(from: ehloResp?.lines ?? [])
+        expect(mechs.contains("PLAIN") && mechs.contains("LOGIN"),
+               "EHLO capability parser must extract AUTH PLAIN and LOGIN")
+
+        let emailWithCredURL = EventNotificationChannel(
+            name: "Mail",
+            provider: .email,
+            endpointURL: "smtps://secretuser:secretpass@smtp.example.com:465",
+            tokenOrKey: "topsecret",
+            chatIDOrTarget: "me@example.com",
+            smtpUsername: "me@example.com"
+        )
+        let redactedEmail = emailWithCredURL.redactedForBackup()
+        expect(redactedEmail.tokenOrKey.isEmpty &&
+               !redactedEmail.endpointURL.contains("secretpass") &&
+               redactedEmail.endpointURL == "smtps://smtp.example.com:465",
+               "Email backup redaction must strip password and URL credentials while keeping server host:port")
+
         checkScreenLocks()
         checkSignalLearning()
         checkSignalReplay()
